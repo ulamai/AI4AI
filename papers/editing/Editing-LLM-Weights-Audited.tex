@@ -1,0 +1,3078 @@
+% Standalone source. Compile with pdflatex at least twice, until references settle.
+% The references, tables, figures, and numerical replication code are embedded.
+% The Python code is commented out below the TeX end marker. It does not run
+% during typesetting. Extract with the following command in a POSIX shell.
+% sed -n 's/^%PY //p' Editing-LLM-Weights-Audited.tex > paper_checks.py
+% python3 paper_checks.py
+% The tests use NumPy and generate weight_edit_results.csv in the working directory.
+\documentclass[11pt,a4paper]{amsart}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,booktabs,tabularx,array,etoolbox}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{hyperref}
+\definecolor{link}{RGB}{16,66,92}
+\definecolor{contrast}{RGB}{157,64,26}
+\hypersetup{colorlinks=true,linkcolor=link,citecolor=link,urlcolor=link,
+  pdftitle={Editing Language Model Weights},pdfauthor={ulam.ai},
+  pdfsubject={Direct model editing, capability transfer and inference efficiency}}
+\makeatletter
+% Preserve the spelling of the institutional name on the title page.
+\patchcmd{\@setauthors}{\MakeUppercase{\authors}}{\normalsize\authors}{}{}
+\makeatother
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}[theorem]{Proposition}
+\newcommand{\R}{\mathbb R}
+\newcommand{\E}{\mathbb E}
+\newcommand{\norm}[1]{\lVert #1\rVert}
+\newcommand{\op}[1]{\lVert #1\rVert_{\mathrm{op}}}
+\newcommand{\fro}[1]{\lVert #1\rVert_{\mathrm F}}
+\newcommand{\trans}{^{\mathsf T}}
+\DeclareMathOperator{\rank}{rank}
+\DeclareMathOperator{\dist}{dist}
+\DeclareMathOperator{\im}{im}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\setlength{\emergencystretch}{1.8em}
+\renewcommand{\arraystretch}{1.13}
+\setlength{\tabcolsep}{5pt}
+\setcounter{topnumber}{2}
+\renewcommand{\topfraction}{.88}
+\renewcommand{\textfraction}{.1}
+\raggedbottom
+
+\title{Editing Language Model Weights}
+\author{ulam.ai}
+\date{December 21, 2026}
+\keywords{Language models, model editing, weight-space programming, model merging, inference efficiency}
+
+\begin{document}
+\begin{abstract}
+We study how to change selected answers of a language model by editing its weights without further training.
+For decoders with tied embeddings and centered layer normalization before each residual update and the
+readout, we construct a rank-one edit that preserves normalized features on every fixed prefix.
+We reduce prescribed greedy continuations to graph inequalities, characterize the trade-off between the
+number of altered rows and their range of shifts, and use the graph to choose calibration questions.
+Across 64 constructed decoders, minimizing changed rows at minimum range matched a four-row reference
+on 422 more of 8,192 held-out answers than an integer path baseline, but gained only one match
+when the reference shifted half the vocabulary by one unit.
+When we independently specified a first-token change, only two of 64 requests could also preserve
+the suffix and eight other responses on the same integer grid.
+We compare these results with published evidence on pretrained models, separating control of
+specified strings from task transfer and savings per correct answer.
+\end{abstract}
+\maketitle
+
+\section{Introduction}
+
+Suppose a language model must give a new address for an organization, retain its old address in answers
+about a past date and keep the remainder of each answer unchanged. Correcting a single token leaves two
+questions open. Will the model finish the new answer correctly? Will the same change alter the old one? We
+study when both questions can be answered before a single weight is written. For a restricted but explicit
+family of edits, the answer can be certified by either a set of weights or a short collection of mutually
+inconsistent comparisons.
+
+Different evidence is needed for a claim that the model has acquired a skill. A model that rarely finishes
+its calculations can improve substantially when an edit prevents repetition \cite{r1,r2,r4}. A model
+equipped with an accurate multiplier can still fail word problems that never invoke it \cite{r19,r20}. The
+first case calls for comparison with a better stopping or decoding rule. The second calls for presenting
+the same mathematical operation in different forms. Both motivate our distinction between controlling a
+trajectory, learning to invoke a procedure and reducing the resources required for a useful answer.
+
+We call a \emph{checkpoint} the numerical parameters and architecture specification needed to run a
+trained network. Given parameters $\theta$, a deployed language model assigns a distribution
+$p_\theta(\,\cdot\mid x)$ to the next token after a token sequence $x$. A decoding rule maps a succession
+of these distributions to text, possibly using sampling, stopping tests and an output budget. A
+\emph{direct weight edit} is a persistent map $\theta'=\mathcal E(\theta;I)$ whose result can be saved and
+used without rerunning the editor. The information $I$ might contain only a rule, or it might include
+labeled examples, trajectories, a covariance estimate, a program or an entire second checkpoint. We use
+\emph{weight-space programming} in its narrower recent sense when an agent reads or writes network
+parameters, often by generating code to inspect tensors and test candidates \cite{r1,r8,r87}. The editor
+and the network being edited are different roles even when the same model fills both. We reserve
+\emph{fixed-shape} for changes that preserve the architecture and tensor dimensions. A widened layer, a
+different tokenizer or a shortened computation graph changes the deployment contract and is identified
+explicitly below.
+
+Our argument starts with what can be guaranteed at a single matrix for fixed inputs. We next show how to
+extend a restricted class of guarantees to entire greedy trajectories, including prompts that contain
+tokens whose embeddings are edited. The construction permits exact feasibility tests on an integer grid
+and a choice of which rows to preserve. We test it on small decoders for which every prompt in the
+experiment can be enumerated. We then analyze results from pretrained models and account for the
+computational cost of finding, validating and serving a patch.
+
+We exclude a new round of pretraining or fine-tuning on the model being edited. We
+further distinguish the stronger conditions of no backpropagation, no example-based fitting, no model
+evaluations during construction, no trained donor and no added capacity. Each restriction answers a different question. A fixed interpolation uses no example at construction yet imports a donor's training. A
+least-squares fit can process thousands of prompts without a gradient step. A score-based search can
+effectively optimize a validation objective without ever differentiating it. A rank-one matrix can be the
+last step of a gradient-based procedure. Table~\ref{tab:scope} classifies the operation that provides the
+information for the write. Several rows can apply to one system. Unless otherwise specified, a claim of no
+gradients concerns construction of the edit, not the original training of the checkpoints or the editor.
+
+\begin{table}[tbp]
+\caption{Resources used to construct persistent changes. Evaluation after construction is necessary in
+every row.}\label{tab:scope}
+\small
+\begin{tabularx}{\linewidth}{@{}L{.23\linewidth}YY@{}}
+\toprule
+Operation & Inputs and computation & Interpretation of the gain\\
+\midrule
+Fixed transformation & Weight statistics, a predeclared rule or an explicit circuit specification
+\cite{r84,r85}. & No target examples need enter the write. Selecting the rule on scores adds search.\\
+Forward calibration & Activations on selected examples, possibly followed by regression
+\cite{r24,r27,r71}. & The data distribution determines what is fitted or protected.\\
+Search & Repeated probes of candidate layers, ranks, coefficients or programs \cite{r5,r7,r48}. & Charge
+unsuccessful candidates and any separate editor inference.\\
+Gradient-assisted edit & Derivatives determine a target value or the edit itself \cite{r28,r29,r47}. & A
+useful comparator outside the strict zero-gradient setting.\\
+Donor transfer & Differences, interpolations or blocks from trained checkpoints \cite{r59,r64,r66}. & No
+new training may be needed once the compatible donors exist.\\
+Structural change & Extra circuits, deleted channels, new routing or a modified vocabulary
+\cite{r19,r68,r77}. & Changes to memory, work or input representation must be counted.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+This paper combines a targeted literature review with mathematical analysis and a reanalysis of reported
+aggregates. We searched arXiv, conference proceedings, publisher sites and author reports through 21
+December 2026, following citations and later versions where identifiable. Search terms included
+\emph{knowledge editing}, \emph{weight-space programming}, \emph{activation steering}, \emph{prompt
+compilation}, \emph{task arithmetic}, \emph{model merging}, \emph{unlearning}, \emph{data-free pruning}
+and \emph{post-training quantization}. We retained direct changes to language models, controlled
+transformer constructions that clarify their limits, and methods or evaluations needed to test a competing
+explanation. Retrieval, prompting, learned editors, fine-tuning and runtime interventions enter as
+controls or boundary cases. We prioritized sources specifying the model, comparator, unit of evaluation
+and relevant trade-off. The bibliography includes mathematical precedents, primary experiments, author
+reports and recent preprints. This is a targeted review with no registered protocol or exhaustive
+screening counts. Papers reusing the same patch or questions do not supply independent evidence
+of generality. We report comparisons within their original protocols and do not pool heterogeneous
+benchmark scores. For the proposed methods we also searched combinations of tied embeddings, row means,
+LayerNorm, logit biases, quantized repair, constrained decoding, difference constraints, isotonic
+regression, graph closure and active learning. We identify the closest results we found and specify what
+is borrowed. The search cannot establish historical priority. All runs performed here are described in
+Section~\ref{sec:tests}. They involve no training and no pretrained large model. Large-model measurements
+elsewhere in the paper are attributed to their original investigators.
+
+\section{Limits of a local edit}
+
+A transformer repeatedly maps a sequence of vectors into a new sequence. Attention lets one position
+combine information from other positions. A feed-forward sublayer transforms each position separately.
+Both commonly add their outputs back to the current representation, called the residual stream. Consider
+one matrix $W\in\R^{m\times n}$ in such a sublayer, for instance the output projection of the feed-forward
+network. At a fixed position its input is a column vector $k\in\R^n$, sometimes called a \emph{key} in the
+editing literature, regardless of whether it is an attention key. Replacing $W$ by $W+D$ changes the
+output by $Dk$ when the input is held fixed. We will characterize that change exactly. Once other
+matrices, upstream activations or generated tokens change, additional arguments are required. The
+formulation follows the preservation and memorization view of associative edits \cite{r28,r29,r30,r31}.
+
+Let $K=[k_1,\ldots,k_s]\in\R^{n\times s}$ collect target inputs and let $V\in\R^{m\times s}$ be desired
+outputs. The required residuals are $R=V-WK$. Let $P\in\R^{n\times t}$ have protected inputs as columns,
+$S=\im P$ be their linear span and $Q$ be orthogonal projection onto $S^\perp$. A feasible change
+satisfies $DK=R$ and $DP=0$. Write $A=QK$. We use the Euclidean vector norm, the operator norm
+$\op{D}=\sup_{\norm{x}\leq1}\norm{Dx}$, and the Frobenius norm $\fro{D}=(\sum_{ij}D_{ij}^2)^{1/2}$. The
+pseudoinverse $A^\dagger$ inverts the map from $(\ker A)^\perp$ to $\im A$ and is zero on $(\im A)^\perp$.
+In particular $AA^\dagger$ and $A^\dagger A$ are the orthogonal projections onto $\im A$ and $(\ker
+A)^\perp$, respectively. These definitions also cover a zero matrix.
+
+\begin{theorem}[Feasibility and size of a protected write]\label{thm:write}
+There exists a matrix $D$ with $DK=R$ and $DP=0$ if and only if $\ker A\subseteq\ker R$. When feasible,
+$D_* = RA^\dagger$ uniquely minimizes the Frobenius norm and attains the smallest possible operator norm
+and rank. Specifically,
+\[
+ \rank D_*=\rank R,\qquad
+ \op{D_*}=\sup_{Ac\ne0}\frac{\norm{Rc}}{\norm{Ac}},
+ \qquad
+ \fro{D_*}^{\,2}=\sum_{j=1}^{\rank A}\frac{\norm{Rv_j}^{\,2}}{\sigma_j^2},
+\]
+where $Av_j=\sigma_j u_j$ for orthonormal right and left singular vectors with $\sigma_j>0$. For $A=0$ the
+displayed supremum and sum are taken to be zero.
+\end{theorem}
+\begin{proof}
+Protection is equivalent to $D=DQ$, so any feasible $D$ obeys $DA=R$. Thus $Ac=0$ implies $Rc=0$.
+Conversely, the kernel inclusion makes $T(Ac)=Rc$ a well-defined linear map on $\im A$. Extending $T$ by
+zero on the orthogonal complement gives $D_*=RA^\dagger$. It vanishes on $S$ since $\im A\subseteq S^\perp$, and
+$D_*K=D_*A=R$. Every feasible extension agrees with $T$ on $\im A$, which gives the lower bound on its
+operator norm. The zero extension attains that bound. Its image is exactly $\im R$, contained in the image
+of every feasible matrix. In an orthonormal input basis beginning with the $u_j$, the first columns are
+prescribed as $Rv_j/\sigma_j$. All remaining columns of $D_*$ vanish. An orthogonal change of input basis
+preserves the length of every row. Summing squared column lengths in this basis proves the Frobenius
+identity and uniqueness.
+\end{proof}
+
+A small rank places no upper bound on the magnitude of the change. Two target inputs that differ only by a
+protected vector must receive the same residual. More generally, if $Kc$ is nearly protected while $Rc$ is
+substantial, the theorem forces a large operator norm. With one nonzero residual $r$ at $k$, put $q=Qk$
+and $d=\norm{q}=\dist(k,S)$. Exact protection is impossible when $d=0$. Otherwise the minimum change is
+$D_*=rq\trans/d^2$, and the induced change at any other input $x$ is $r(q\trans x)/d^2$. The scalar
+overlap explains both poor transfer to a dissimilar paraphrase and interference with a superficially
+similar prompt. It refers to overlap at this particular layer. Neither the number of shared words nor a
+semantic similarity score determines that overlap.
+
+\begin{proposition}[Sharp robustness trade-off]\label{prop:robust}
+Fix $k$, a desired change $r$, a target error tolerance $\eta\geq0$ and a radius $\rho>0$. Assume
+$d=\dist(k,S)>0$. Among matrices that vanish on $S$ and satisfy $\norm{Dk-r}\leq\eta$, the least possible
+worst-case disturbance at distance at most $\rho$ from $S$ is
+\begin{equation}\label{eq:robust}
+ \min_D\ \sup_{\dist(x,S)\leq\rho}\norm{Dx}
+       =\frac{\rho}{d}\,(\norm{r}-\eta)_+ ,
+ \qquad z_+=\max\{z,0\}.
+\end{equation}
+For $d=0$ feasibility requires $\eta\geq\norm{r}$, in which case $D=0$ suffices.
+\end{proposition}
+\begin{proof}
+For $D$ vanishing on $S$, the inner supremum is $\rho\op{D}$ because $Dx=DQx$ and the projected ball of
+radius $\rho$ is attained. The triangle inequality gives $\norm{r}-\eta\leq\norm{Dq}\leq d\op{D}$. If
+$\eta\geq\norm{r}$ use zero. Otherwise set $D=(1-\eta/\norm{r})rq\trans/d^2$. Its target error is $\eta$
+and it attains the bound. If $k\in S$, then $Dk=0$ by definition.
+\end{proof}
+
+For example, take $S$ to be the horizontal axis of $\R^2$, $k=(\sqrt{1-d^2},d)\trans$ and a scalar
+residual $r=1$. At $d=0.1$ the unique exact row is $(0,10)$. An input only $0.02$ above the protected axis
+moves by $0.2$. If the allowed disturbance is $0.05$ over that whole neighborhood, \eqref{eq:robust}
+forces target error at least $0.75$, attained by $(0,2.5)$. At $d=0.4$ the same disturbance budget permits
+an exact write. This example separates a limitation of the chosen representation from a failure of an
+optimizer. A different layer can have different $d$. Adding a context-sensitive gate can also separate
+otherwise identical keys, at the cost of a new mechanism whose false activations need evaluation.
+
+When exact preservation is too restrictive one can penalize deviations on the observed inputs. For
+$\lambda\geq0$ and $\mu>0$, the unique minimizer of $\fro{DK-R}^2+\lambda\fro{DP}^2+\mu\fro{D}^2$
+satisfies $D(KK\trans+\lambda PP\trans+\mu I_n)=RK\trans$. To see this, expand the objective at $D$ along
+$H$. Half the linear coefficient is the Frobenius inner product of $H$ with $D(KK\trans+\lambda
+PP\trans+\mu I_n)-RK\trans$, which vanishes for all $H$ exactly at the stated solution. The remaining
+quadratic increment is
+$\fro{HK}^2+\lambda\fro{HP}^2+\mu\fro{H}^2>0$ for $H\ne0$. A direct solve of this positive definite system
+avoids explicit inversion. A dense implementation constructs the two input Gram matrices in $O(n^2(s+t))$
+operations and the right side in $O(mns)$, factors the system in $O(n^3)$ and applies the factors in
+$O(mn^2)$. These counts exclude model evaluations, target construction and any reuse of cached statistics.
+Since $\rank D\leq\rank R\leq s$, the result can often be stored in factored form. This does not reduce
+the cost of applying the original $W$.
+
+Two further effects limit the scope of a local guarantee. First, if an earlier edit
+moves the key by $e$ and export changes the edited matrix by $E$, the discrepancy from the intended edited
+output is $(W+D)e+E(k+e)$. Its norm is at most $\op{W+D}\norm{e}+\op{E}(\norm{k}+\norm{e})$. Here $E$
+compares the exported edited weights with their ideal edited values. For a fixed token prefix, suppose the
+map from this layer output to logits is $L$-Lipschitz from Euclidean norm to maximum norm with all other
+inputs and downstream weights fixed. If changes to those other paths, caches and weights contribute at
+most $\delta$ in maximum norm at the perturbed layer output, the triangle inequality bounds each logit
+error by $L$ times the preceding bound plus $\delta$. A logit is a score before normalization into
+probabilities. A unique top token with margin greater than twice this logit bound stays on top because its
+lead can shrink by at most twice the bound. This is a sufficient local condition, often too conservative
+to use with a global $L$. Checking this condition at each prefix of a reference greedy sequence certifies
+identical generation by induction if both runs use the same stopping rule based only on the token prefix
+and its length. Sampled generation need not agree even when the top token is unchanged.
+
+Second, preservation on $P$ only protects the represented distribution to the extent that future inputs
+resemble it. For a future random feature $X$ with finite second moment $C=\E[XX\trans]$, the exact mean
+squared change is $\E\norm{DX}^2=\operatorname{tr}(DCD\trans)$ by expanding in coordinates. If $\widehat
+C$ is an estimate, the discrepancy from the estimated value is at most $\op{C-\widehat C}\fro{D}^2$, by
+applying the operator norm bound to each row of $D$. A rare direction omitted from calibration can
+therefore be especially costly when a poorly separated key requires a large edit. This also explains why
+an approximate null space computed with a numerical cutoff, as in practical preservation schemes
+\cite{r31,r32}, warrants a measurement of residual leakage. Neither this moment identity nor
+Theorem~\ref{thm:write} assumes that all of a fact is stored in one matrix.
+
+Comparing two exported checkpoints requires the difference of their rounding errors. If $\mathcal Q$ maps
+weights to the effective real values used in a compressed representation, define $F=\mathcal
+Q(W+D)-\mathcal Q(W)-D$. The observed patch at a common input is $D+F$. Suppose $DP=0$. If $F$ is nonzero on any
+$s\in S$, the worst-case disturbance on the entire tube in \eqref{eq:robust} becomes infinite by scaling
+$s$. On the bounded set $\dist(x,S)\leq\rho$, $\norm{x}\leq B$, one instead
+obtains $\norm{(D+F)x}\leq\rho\op{D}+B\op{F}$. Under unclipped nearest rounding with the same fixed grid
+step $h$ on both matrices, two rounding errors of size at most $h/2$ give $\op{F}\leq\fro{F}\leq
+h\sqrt{mn}$. This conservative certificate does not cover changing group scales, clipping or input
+quantization. It identifies exactly why a test of a floating-point edit can miss a loss of protection
+after export.
+
+\section{Programming complete responses}\label{sec:program}
+
+Replacing a name while keeping the remainder of an answer intact concerns a sequence. Fixing the first
+incorrect token can change every subsequent decision. We now construct an editor for which all comparisons
+on a finite list of desired trajectories can be evaluated before the write. It can also return a reason
+why a particular request cannot be met within this family.
+
+The closest methods overlap with distinct parts of this construction. FORGE already formulates constrained
+repair of autoregressive generation with per-sample certificates and behavioral verification \cite{r93}.
+SoftEdit uses answer-level supervision to calibrate a model during editing \cite{r94}. QNNRepair casts
+changes to a quantized network as a constrained optimization problem \cite{r95}, and AdaRound shows why
+rounding each weight to its nearest value can be suboptimal \cite{r96}. Prior work establishes that mean
+shifts disappear inside centered pre-normalization \cite{r97} and that the affine prediction head can
+strongly influence vocabulary preferences \cite{r98}. Our proposal is to use the part of a shared
+embedding row hidden from the normalized input computation as an output control, then solve for its values
+under simultaneous sequence, storage and distributional constraints. Another proposal uses the entire set
+of feasible edits to select new calibration questions. We found no direct match for this combination in
+the sources searched. The normalization identities, graph algorithms and general principle of asking for
+labels where compatible models disagree have established precedents.
+
+Consider a vocabulary of $V$ tokens. For each prompt append its desired tokens one at a time, recording
+the prefix just before each prediction. This use of stipulated past tokens is called teacher forcing.
+Include the end token when termination is required, or specify an external length limit. Check that the
+trajectory has no earlier mandatory stop. Add control prompts using the original model's greedy
+continuations. The resulting list has $N$ prediction sites indexed by $i$, with desired winner $y_i$, base logits
+$z_{iv}$ for each token $v$ and a required gap $\mu_i>0$. Requiring a positive gap specifies more than
+preserving a tie-breaking decision. A control with a tiny original margin may become infeasible if
+assigned a large gap. Assume greedy decoding selects the largest stated logit, with fixed tokenization and
+a common stopping rule
+depending only on the prefix and length. Then the stipulated strings are produced with the requested margins if
+and only if every listed comparison holds. Sufficiency follows by induction from the first predicted
+position. Necessity follows by reading the logits along the realized strings. A listed prefix with
+incompatible winners already witnesses a conflict.
+
+First suppose the head is untied and the hidden feature $h_i\in\R^d$ is fixed. With a nonzero direction $u$ chosen
+in advance, replacing row $w_v$ by $w_v+a_v u$ gives new logits $z_{iv}+a_v g_i$, with $g_i=u\trans h_i$.
+The edit is at most rank one. This formula can fail when the same array is also the input embedding,
+because an edited token can occur in the prompt or at an earlier generated position. The following
+construction permits exactly those occurrences.
+
+\begin{theorem}[A shared embedding control]\label{thm:tied}
+Let $E\in\R^{V\times d}$ supply both token embeddings and the final linear readout, with optional fixed
+logit bias. Assume deterministic inference and no other use of $E$. Inputs are sums of embeddings and
+fixed position vectors. Each residual update adds a fixed function
+of positionwise LayerNorm outputs and fixed information, with no other dependence on the residual stream.
+Let the final readout feature be $h=\gamma\odot\widehat x+\beta$, where $\odot$ is componentwise
+multiplication, $P_0=I-\mathbf1\mathbf1\trans/d$ and $\widehat x=P_0x/\sqrt{\norm{P_0x}^2/d+\epsilon}$ for
+$\epsilon>0$. Write $\mathbf1$ for the all-ones vector in $\R^d$. For $a\in\R^V$ replace the single tied
+array by $E'=E+s a\mathbf1\trans$ for a fixed scalar $s>0$. For
+every fixed token prefix, every normalized input to a residual update and the final feature are unchanged.
+The logit change is $a_v g$ with $g=s\mathbf1\trans h$ and $|g|\leq G=s\bigl(|\mathbf1\trans\beta|+\sqrt
+d\,\norm{P_0\gamma}\bigr)$.
+\end{theorem}
+\begin{proof}
+At a position occupied by token $v$, the input changes by $s a_v\mathbf1$. Centering removes this change
+exactly. Therefore all positions send identical normalized inputs to the next function, including any
+attention computation mixing positions. Its output is unchanged and residual addition carries the same
+shift to the next step. Induction and final centering establish equality of the features. The readout
+changes by $(E'-E)h$. Since $\widehat x$ is centered with norm at most $\sqrt d$, Cauchy--Schwarz gives
+the bound.
+\end{proof}
+
+With constant final gain and a zero-sum final bias, $g$ vanishes for every prefix. Even when $G$ is large,
+$g_i$ on a particular prompt can vanish. If all $g_i$ are equal the method has only the expressiveness of
+a vocabulary bias. The result requires actual centering. Root mean square normalization (RMSNorm) divides
+by a scale without subtracting the mean, so adding a constant need not preserve even the first normalized
+feature. In fact $x\mapsto x/\sqrt{\norm{x}^2/d+\epsilon}$ is injective when $\epsilon>0$. It preserves
+direction and its output norm is strictly increasing in input norm. With all gains nonzero, fixing even
+this first normalized representation rules out any nonzero change to a token embedding present there. This
+does not rule out changes that cancel farther downstream. Raw residual side inputs can also break the
+centered construction. An untied output edit with fixed hidden features requires none of these architectural
+assumptions. Both versions use a restricted family. There is no guarantee that a given family can express
+a desired semantic correction.
+
+In exact arithmetic the comparison against $v\ne y_i$ requires $g_i(a_{y_i}-a_v)\geq b_{iv}$, where
+$b_{iv}=\mu_i+z_{iv}-z_{iy_i}$. For $g_i>0$ create an edge $v\to y_i$ of weight $b_{iv}/g_i$. For $g_i<0$
+create $y_i\to v$ of weight $b_{iv}/|g_i|$. Each edge $u\to v$ of weight $w$ means $a_v\geq a_u+w$. For
+$g_i=0$ reject if any $b_{iv}>0$, and otherwise discard the row. Keep only the largest weight on each
+directed pair. With integer codes, round each lower bound \emph{up} before adding along paths. If
+$b_{iv}\leq b^+_{iv}$ and $g_i\in[l_i,r_i]$ describe rectangular uncertainty, impose the constraint with
+$b^+_{iv}$ at both endpoints. These two comparisons suffice by linearity in $g_i$ and are necessary if
+both corners are possible. They can face opposite ways. This treatment requires a valid error enclosure.
+Arbitrary floating-point changes to earlier layers do not supply one.
+
+For example, the bounds $a_b-a_a\geq0.4$ and $a_c-a_b\geq0.4$ require integer span at least two. Rounding
+the real path total of $0.8$ upwards would suggest one. Adding $a_a-a_c\geq-1$ makes the real problem
+feasible and the integer problem impossible. A common quantization scale $s$ and code shifts
+$a_v\in\mathbb Z$ preserve the tied construction if every coordinate in row $v$ moves by exactly $s a_v$
+and stays representable. Intersect the coordinate headroom intervals to determine allowable row shifts.
+Recomputed group scales, clipping and separately rounded coordinates can break this condition. The actual
+row differences and generated strings must be checked after export.
+
+\begin{theorem}[Feasibility, span and unchanged rows]\label{thm:span}
+Assume all checks with $g_i=0$ pass and count a row as changed exactly when $a_v\ne0$. In the graph of
+remaining inequalities, feasibility is equivalent to the absence of a positive-weight
+directed cycle. In a feasible graph let $D_{uv}$ be the largest path weight from $u$ to $v$, allowing
+empty paths and using $-\infty$ when unreachable. With no absolute bounds the smallest span $\max_v
+a_v-\min_v a_v$ equals $R_*=\max_{u,v}D_{uv}$. With a common box $[-B,B]$ this span remains attainable if
+$R_*\leq2B$, and otherwise the box is infeasible. These statements hold for integer variables with
+integral edge weights and integral $B$.
+
+More generally add a reference vertex $o$ and represent $\ell_v\leq a_v\leq u_v$ by edges $o\to v$ of
+weight $\ell_v$ and $v\to o$ of weight $-u_v$, taking $a_o=0$. A cap $R$ on the span is encoded by a
+vertex $b$ with $b\to v$ of weight zero and $v\to b$ of weight $-R$. Recompute $D$ after these additions.
+For a feasible augmented graph put $C=\{v:D_{ov}\leq0,\ D_{vo}\leq0\}$ among token rows. On $C$ define
+$u\prec v$ when $D_{uv}>0$. The minimum number of changed rows equals $V$ minus the largest size of an
+antichain, a set of pairwise incomparable rows in this order.
+\end{theorem}
+\begin{proof}
+Inequalities sum along paths, so a positive cycle is impossible. Otherwise deleting a cycle never reduces
+a path's weight, and $a_v=\max_u D_{uv}$ is finite and satisfies all edges by extension. These values lie
+between zero and $R_*$, and a maximizing path forces their span. A common translation fits the box
+whenever the span fits. With a reference vertex subtract its value from all coordinates. For integer
+variables replace each real lower endpoint by its ceiling, and each upper endpoint and span cap by its
+floor. The two edges involving $b$ specify a common interval $[a_b,a_b+R]$. The constructions preserve
+integrality.
+
+A positive path prevents its endpoints from both taking value zero. Thus every set of unchanged rows lies
+in $C$ and is an antichain. Concatenation gives transitivity of $\prec$, and feasibility gives
+irreflexivity. Conversely, connect every member of an antichain to $o$ in both directions with zero-weight
+edges. Any new cycle splits at those edges into old paths between elements of the antichain or $o$. None
+has positive weight by the definitions of $C$ and $\prec$. This proves feasibility of all the pins
+together. Taking a largest antichain proves optimality.
+\end{proof}
+
+For a concrete two-token specification, take vocabulary $(A,B,C)$, unit gaps, first logits $(0,0,-3)$ and
+$g_1=1$, asking for $A$. At the prefix extended by $A$, take logits $(-3,0,0)$ and $g_2=-1$, asking for
+$C$. The tight edges include $B\to A$ and $C\to B$, each of weight one. Thus $a_A-a_C\geq2$, attained
+along with every other comparison by $(1,0,-1)$. Now protect a third prefix with logits $(0,-3,2)$,
+response $g_3=1$ and winner $C$. Its edge $A\to C$ of weight $-1$ closes a cycle of weight one. No scalar
+write can satisfy all three requests even with unbounded precision. This is an example of a comparison
+table, independent of how its features were obtained.
+
+The path criterion is the classical difference-constraints method with inequalities reversed \cite{r99}.
+The connection between minimum changes and a largest set avoiding violations appears in isotonic
+regression and bounded-derivative problems \cite{r100,r101}. Here signed margins, a shared reference and a
+span constraint all contribute to the order. For an explicit construction, form left and right copies of
+$C$, joining left $u$ to right $v$ when $u\prec v$. Take a maximum matching of size $m$. The matched links
+form disjoint directed chains on the original vertices because indegrees and outdegrees are at most one
+and there are no cycles. The $|C|-m$ chains upper-bound the antichain size. From all unmatched left
+vertices follow unmatched edges left to right and matched edges in reverse. Write $L,J$ for the sets of
+original labels reached on the left and right. Every reached right vertex is matched, since otherwise the
+alternating path increases the matching. Its matched left partner is reached, and all reached matched left
+vertices arise this way. Thus $|L|-|J|=|C|-m$. All neighbors of reached left vertices are reached on the
+right, so $L\setminus J$ is an antichain of at least that size. This proves equality and gives a checkable
+upper and lower witness \cite{r102}. Add the pins and solve again. Minimizing the span first and then the
+number of changes uses the smallest feasible cap. Reversing the objectives on an integer box uses the
+optimum count at cap $2B$, then binary search for the smallest cap attaining that count.
+
+A useful formula describes the whole trade-off. Start from any feasible graph with any box edges already
+present, and take maxima over token endpoints only. Put $O_u=\max_v D_{uv}$, $I_v=\max_u D_{uv}$ and
+$R_*=\max_u O_u$. A span cap $R\geq R_*$ adds edges of weight $-R$ between all token pairs, equivalently
+the vertex $b$ above. The new distance for old endpoints is
+\begin{equation}\label{eq:frontier}
+ D^{(R)}_{uv}=\max\{D_{uv},O_u+I_v-R\}.
+\end{equation}
+Indeed, two successive cap edges with an intervening old path of weight at most $R$ can be replaced by one
+cap edge without reducing weight. Each cycle using cap edges has nonpositive total for the same reason.
+With at most one such edge left, the best prefix and suffix can be chosen independently. The same formula
+holds for endpoints involving $o$ when the inner maxima are still over tokens. Consequently only sums
+$O_u+I_v$ can change positive reachability above the minimum cap. For example, take $r\geq2$ distinct
+leaves on each of two disjoint stars. Give each edge from the first center to its leaves weight one, and
+each edge from the other leaves to the second center weight one. At span two both centers alone can move,
+to $-1$ and $1$. At span one all first leaves and the second center are at the high value, while all other
+vertices are at the low value. At least $r+1$ rows must change. Increasing the span can buy a smaller
+write.
+
+There is a reason to care about span other than numerical size. Let $p,q$ be the original and edited
+conditional distributions at a common prefix under ordinary softmax with temperature $\tau>0$. If $|g|\leq
+G$ for every prefix, logit changes after temperature scaling have range at most $r=GR/\tau$. Let $P_T,Q_T$
+be laws of up to $T$ draws with common stopping, padded after a stop. Their total variation, half the sum
+of absolute probability differences, satisfies
+$\operatorname{TV}(P_T,Q_T)\leq\sqrt{1-\cosh(r/4)^{-2T}}\leq\min\{1,\sqrt T\,r/4\}$.
+Indeed, at a fixed prefix put $\delta_v=a_vg/\tau-\min_w(a_wg/\tau)$,
+$X_v=\exp(\delta_v/2)$ and $M=\exp(r/2)$. Then $1\leq X_v\leq M$ and $q_v=p_vX_v^2/\E_p X^2$. The affinity
+$\sum_v\sqrt{p_vq_v}=\E_p X/\sqrt{\E_p X^2}$ is at least $2\sqrt M/(1+M)=1/\cosh(r/4)$, since
+$X^2+M\leq(1+M)X$ and $\E_p X^2+M\geq2\sqrt{M\E_p X^2}$. Summing over the last token at each prefix gives
+the $T$th power as a lower bound on sequence affinity $A_T=\sum_x\sqrt{P_T(x)Q_T(x)}$. Factoring the
+difference of the probabilities and applying Cauchy--Schwarz to $|\sqrt{P_T}-\sqrt{Q_T}|$ and
+$\sqrt{P_T}+\sqrt{Q_T}$ gives $2\operatorname{TV}(P_T,Q_T)\leq\sqrt{(2-2A_T)(2+2A_T)}$. Now use
+$1-(1-x)^T\leq Tx$ for $x=\tanh^2(r/4)$ and $\tanh(r/4)\leq r/4$. For one step the sharp bound is
+$\tanh(r/4)$
+\cite{r103}, attained for two endpoint changes with original mass $1/(1+M)$ at the high end. No
+independence of successive tokens is required. The bound can be nearly one, does not imply a greedy
+guarantee on an unlisted prompt, and does not apply to a changing top-$k$ or nucleus support.
+
+\begin{proposition}[Which further responses are forced?]\label{prop:forced}
+Let the current graph be feasible with finite row bounds and let $D$ include those bounds. A further
+specified trajectory meets its positive margins for every feasible shift if and only if it passes the
+zero-response checks and each new edge $u\to v$ has weight at most $D_{uv}$. For integer shifts use the
+rounded edges in both graphs.
+\end{proposition}
+\begin{proof}
+Every path gives a lower bound. A failed zero-response check rules out the trajectory immediately.
+Otherwise, for a new edge from $u$ whose weight exceeds $D_{uv}$, the assignment
+$a_j=D_{uj}-D_{uo}$ satisfies the old graph by path extension and gives $a_v-a_u=D_{uv}$ because
+$D_{uu}=0$. All distances are finite through the reference. Thus either the trajectory already deviates
+earlier or this comparison fails on its stipulated prefix.
+\end{proof}
+
+This supplies an acquisition rule in the spirit of learning by disagreement \cite{r104}. Assume an oracle
+returns complete continuations realizable by one unknown member of the family with the stipulated margins.
+Compute a feasible provisional solution and generate its answers over an unlabeled pool. Drop any
+temporary optimality constraints, including pins and span caps that the oracle need not satisfy. Using
+only the common bounds and acquired labels, count, per answer,
+comparisons not implied by the graph. Request an oracle label for the highest count, add all its
+comparisons and repeat. Skip zero counts. If the count is zero the provisional answer necessarily equals
+the oracle's. A positive count can signal an inadequate margin even when every feasible model selects the
+same greedy winner.
+The witnesses to different failed comparisons may also differ, so the count is a heuristic for selection.
+It is not a probability or a lower bound on errors. Nevertheless each requested label strictly shrinks the
+feasible family. If the oracle returns a different string, it excludes the provisional solution at the
+first divergence. If it returns the same string, Proposition~\ref{prop:forced} supplies an excluded
+witness. With integer shifts in $[-B,B]$ and a box alone initially, each query increases some ordered
+token distance by at least one, since a new rounded edge exceeds its old distance. No distance decreases.
+For every unordered pair $\{u,v\}$ the sum $D_{uv}+D_{vu}$ starts at $-4B$ and cannot exceed zero
+without a positive cycle. Summing over pairs bounds the number of queries by $2BV(V-1)$, also bounded
+by the pool size. This assumes integral $B$, deterministic labels, fixed margins and no contradictions.
+A forced answer stays forced as the feasible set shrinks. It can therefore be retired permanently.
+Outside the assumed family, record the source prefix of each tight edge so a positive cycle can be traced
+back to the conflicting requests.
+
+The cost of testing all rivals matters for a large vocabulary. A dense implementation uses $O(NV)$
+comparisons after obtaining logits, $O(V^2)$ memory and $O(V^3)$ operations for all distances, replacing
+$D_{ij}$ by $\max(D_{ij},D_{ik}+D_{kj})$ for each intermediate vertex $k$. We can use fewer entries when
+only a few different tokens are desired. Form a core of the distinct winners and the reference and span
+vertices, of size $h$. Every original edge meets the core. For each outside token $v$ and each core pair
+$i,j$ retain the larger of the current bound and the two-edge bound through $v$. Compute all distances on
+this reduced graph. This is exact because every route between core vertices is a concatenation of the
+paths just summarized. A positive cycle must visit the core. Distances into and out of the core then
+follow by one last or first edge. The work after comparison is $O(Vh^2+h^3)$ and auxiliary graph storage is $O(Vh+h^2)$.
+This excludes model state, activations and any retained $N\times V$ logits, which can instead be streamed. For
+distinct outsiders a queried distance costs $O(h)$ by maximizing $D_{ut}+D_{tv}$ over core vertices $t$.
+
+Even the matching need not materialize every comparable pair. For each core vertex $t$ sort the eligible
+right labels $v$ by increasing $D_{tv}$. For left $u$ the condition $D_{tv}>-D_{ut}$ picks a suffix. The
+union over $t$ gives exactly the neighbors of $u$. Create a chain of auxiliary nodes in each sorted order,
+with edges to the next position and to the corresponding right label. Connect $u$ to the beginning of each
+nonempty qualifying suffix. Give these internal arcs capacity $|C|+1$ and the source-to-left and
+right-to-sink arcs unit capacity. No minimum cut can cut an internal arc because cutting all source arcs
+costs $|C|$. The resulting implications from left to right are exactly the original comparabilities, and
+every consistent cut of the original labels extends by putting reachable chain nodes on the source side.
+Each matched pair forces a distinct endpoint arc into any cut of capacity at most $|C|$. The alternating
+reachable sets above yield a cut of capacity $m$. Thus the minimum cut value is the matching size, and
+source-side left labels minus source-side right labels give a largest antichain. Indeed no such pair is
+comparable and the difference in side counts is $|C|$ minus the cut capacity. The network has $O(hV)$ size
+and requires $O(hV\log V)$ construction work after distances, plus the cost of maximum flow. This does not
+accelerate the original model passes. When most vocabulary tokens are winners the saving disappears.
+
+For a more general class of writes, let token $v$ have a finite menu of whole output rows indexed by
+$k=0,\ldots,m_v$, with cost $c_v(k)$. They might be alternate quantized encodings, a current row and a
+donor row, or several pruned versions. Assume independently selectable rows and fixed prefix features. Let
+$s_{iv}(k)$ be the score produced by this choice. Each comparison restricts a pair of labels. It is enough
+to tabulate these relations and intersect all restrictions on the same pair. This generalizes the scalar
+family to updates of potentially high rank. It excludes shared scaling decisions that cannot be made row
+by row.
+
+\begin{theorem}[Finite row choices]\label{thm:choices}
+For two choices per row, feasibility reduces to Boolean clauses of size at most two. The same holds for
+longer ordered menus if, at every prefix, each row's score is monotone in its index, with either direction
+allowed. If all rows have the same direction at each prefix after a fixed choice of ordering for each row,
+minimum additive cost reduces to one minimum cut. For arbitrary scores, minimizing the number of changed
+rows is NP-hard even with two choices. With three choices even feasibility is NP-hard in the fixed-feature
+problem.
+\end{theorem}
+\begin{proof}
+For binary choices each forbidden pair contributes the disjunction that one endpoint differs from its
+forbidden value. In a chain use variables $X_{vk}=[\text{index of }v\geq k]$, with $X_{v0}$ true and
+$X_{v,m_v+1}$ false. Impose $X_{v,k+1}\Rightarrow X_{vk}$. A failed comparison rules out the product of
+all levels with no greater winner score and all levels with no smaller rival score. By monotonicity these
+sets can be taken as prefixes or suffixes extending from the failed pair. Each exclusion is a clause on
+two threshold literals. This is the order encoding \cite{r105,r106}. A clause $a\vee b$ gives the
+implications $\neg a\Rightarrow b$ and $\neg b\Rightarrow a$. Opposite literals in one strongly connected
+component preclude a solution. Otherwise order the components topologically and set each literal true when
+its component is later than that of its complement. The paired implications ensure that a true literal
+cannot imply a false one.
+
+With aligned directions one forbidden factor is a prefix and the other a suffix, giving an implication
+between positive threshold variables. Write each cost as $c_v(0)+\sum_{k\geq1}(c_v(k)-c_v(k-1))X_{vk}$.
+Place true variables on the source side. For a positive increment add an arc to the sink costing that
+increment, and for a negative one an arc from the source with the opposite cost. The objective now differs
+from cut cost by a constant. An implication or unit restriction is enforced with capacity greater than the
+sum of absolute increments, rejecting if such an arc must be cut. This is the classical closure
+construction \cite{r107,r108}.
+
+For hardness use the vertex cover and three-coloring problems \cite{r109}. For each graph edge choose an
+orientation $u\to v$ and a separate coordinate. The prefix feature is its unit vector. On this coordinate
+the two row choices for $u$ score $0,1$, those for $v$ score $0,-1$, and all other rows score $-2$ under
+either choice. Require $u$ to win by at least one. Exactly the pair with both original choices fails, so a
+minimum change set is a minimum vertex cover. For three colors give each vertex three coordinates and let
+its row choices be the three corresponding unit vectors. For each oriented edge and each color $a$ make
+one feature with values three on the $u$ block except two at $a$, one on the $v$ block except two at $a$,
+and zero elsewhere. Again require $u$ to win by at least one. Failure occurs exactly when both endpoints
+choose $a$. All requirements hold precisely for proper colorings. These reductions specify features
+directly and make no claim that a particular pretrained decoder realizes them.
+\end{proof}
+
+A practical fallback for short instructions is to enumerate the choices only for rows that occur as
+desired winners. Once those are fixed, check all winner-to-winner comparisons. Every other row can
+independently take its cheapest allowed choice. This costs up to $\prod_{v\text{ a winner}}(m_v+1)$ passes
+over the restrictions. The reduction can be substantial for a few labels and useless for a long response
+with many distinct tokens. The finite-menu extension is analytical. The numerical study below tests the
+shared scalar family and its graph algorithms.
+
+\section{Controlled experiments}\label{sec:tests}
+
+We performed three tests. First, can the solver recover outputs when a compatible edit is known to exist?
+Second, when a few whole responses can be requested, which queries best constrain the rest? Third, how
+often does an independently specified change fit the family? The point of a constructed model is to know
+the answer to the first feasibility question and to enumerate the entire prompt universe. These are
+exploratory tests of algorithms and failure modes. The weights contain no learned language ability, so no
+score in this section measures factual knowledge, human preference or reasoning.
+
+Each of 64 seeds defines one causal decoder with vocabulary 16, width 32, one pre-normalized transformer
+block and a tied embedding. The embedding codes are independent uniform integers from $-2$ to $2$, scaled
+by $s=1/8$. Add independent zero-mean Gaussian positional coordinates of standard deviation 0.35. Apply
+centered normalization with $\epsilon=10^{-5}$, one head of causal softmax attention and a residual
+addition. For the last position $t$, normalized rows $u_j$ produce weights proportional to
+$\exp((u_tW_Q)(u_jW_K)\trans/\sqrt{32})$ over $j\leq t$. The weighted average of $u_jW_V$ is multiplied by
+$W_O$ and added to the residual. Normalize again, apply $u\mapsto\tanh(uW_1)W_2$ and add its result back.
+All six matrices have independent zero-mean Gaussian entries of variance $1/32$. The final centered
+normalization has independent equiprobable gains 0.4 or 1.6 and zero bias. The readout is the inner
+product with each embedding. All prompts are two tokens and all completions are four greedy tokens with a
+fixed stop at length four. There is no fitting of the body or of the reference. The allowed edit adds an
+integer $a_v\in[-3,3]$ to every code of row $v$. All resulting codes fit a signed four-bit range. We store
+codes in eight-bit containers and evaluate the dequantized arrays in binary64, without claiming four-bit
+kernel performance. Each seed starts a fresh NumPy generator. In order it draws the
+$16\times32$ embedding codes using the default 64-bit integer type before the storage cast,
+a $6\times32$ position array (one position is unused), six $32\times32$
+matrices in order $Q,K,V,O,1,2$ and the 32 signs for the gains $1\pm0.6$. It then permutes the
+lexicographically ordered token pairs.
+
+We reserve the first 128 prompts for calibration and the remaining 128 for testing. Define reference
+shifts $(2,-2,1,-1)$ on the first four rows and zero elsewhere. We verified a gap of at least $10^{-6}$ on
+every reference path. Use this same gap throughout. In the first experiment label the first six
+calibration prompts on which the reference changes the answer and the first 24 on which it agrees, taking
+all available if fewer. The counts across seeds are 370 and 1,460. One seed supplies no changed
+calibration prompt and is retained. The selection uses knowledge of which paths changed. It is an easier
+task than discovering those paths with a limited labeling budget. The unseen split contains 3,364 changed
+paths and 4,828 unchanged ones. A path passes only on an exact four-token match.
+
+\begin{table}[tbp]
+\caption{Recovery of a known edit. Counts are totals across 64 decoders. Listed columns count matched
+target and control paths. Test columns count recovered changes and newly broken stable paths. Rows and
+span are sums over decoders. The final column counts decoders matching every listed
+path.}\label{tab:recovery}
+\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
+\toprule
+&\multicolumn{2}{c}{Listed}&\multicolumn{2}{c}{Test}& \multicolumn{2}{c}{Write}& \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+Method & Target & Control & Recovered & Broken & Rows & Span & All\\
+\midrule
+Unchanged & 0&1460&0&0&0&0&1\\
+First divergence &344&1367&2536&262&122&149&41\\
+Full targets only &370&1420&2912&117&126&156&54\\
+Nearest rounding &224&1340&1726&399&682&118&9\\
+Shared rounding phase &318&1441&2302&160&668&134&27\\
+Integer path labels &370&1460&2758&172&399&158&64\\
+Span first &370&1460&3017&9&127&158&64\\
+Span first, reversed &370&1460&3007&5&127&158&64\\
+Fewest rows first &370&1460&3023&9&126&159&64\\
+Known reference &370&1460&3364&0&256&256&64\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+In Table~\ref{tab:recovery}, the first-divergence variant constrains only the first differing token on
+each target, using the reference prefix. The next variant constrains every target position. Both omit
+controls and minimize span then changed rows. The remaining recovery methods use every listed position. For nearest rounding take the real longest-path labels, center their range about zero and round
+to the nearest integer, with ties to even. For a stronger comparator, try $\lfloor a_v+\delta\rfloor$ with
+one common $\delta\in[0,1)$, testing an interior point between consecutive rounding breakpoints. Minimize
+the number of violated aggregated directed bounds, breaking ties by changed rows, total absolute shift and
+phase order. This does not search arbitrary independent rounding choices. The integer path baseline rounds
+the edge bounds up, then computes the longest labels and picks a common integer translation in the box
+minimizing changed rows, then absolute shift sum, then translation. Both exact optimization orders use
+Theorem~\ref{thm:span}. In the reversed variant we reverse every directed edge without changing its
+weight, solve and negate the shifts. This leaves both objectives invariant. To reproduce the particular
+optimum, visit left labels and their neighbors in increasing token order, finding each augmenting path by
+depth-first search. Pin every row of the resulting antichain at zero, then use the distances from $o$ as
+the final potentials. These choices matter because the objectives can have multiple minimizers.
+
+To test the value of context dependence, we also allowed an unrestricted real bias for every token on the
+same listed prefixes. This amounts to setting every $g_i$ to one and removing the box. Only 11 of the 64
+systems of inequalities were feasible. The references were generated using a context-dependent shift, so
+this test isolates a difference between the two families on constructed data. It does not estimate the
+proportion of natural tasks that require a varying response.
+
+The comparison with integer path labels separates feasibility from the choice among feasible edits. Both
+the baseline and span-first solution attain the same spans and pass all listed cases. Explicitly choosing
+unchanged rows reduces aggregate changed rows from 399 to 127, raises held-out recovery from $2758/3364$
+to $3017/3364$ and reduces damage from $172/4828$ to $9/4828$. Damage fell in 40 seeds and tied in 24.
+This is an empirical association within the imposed shifts. Reversing the edges preserves optimality yet
+trades ten fewer recoveries for four fewer errors on stable paths. Changing the priority alters the two
+objective values on only one seed. Neither sparsity nor span fully determines unseen behavior. Moreover a
+four-row write is cheap to store as shifts but leaves the dense forward computation intact.
+
+How much does the choice of reference matter? Table~\ref{tab:sens} repeats the experiment on the
+same decoders and splits. For each new reference we reselect up to six changed and 24 stable calibration
+prompts as before. Let $w=(2,-2,1,-1)$. The second row permutes the original vector using a fresh
+generator seeded with $9000$ plus the decoder seed. Superscripts in the table denote concatenated copies.
+Every reference meets the required margin on all prompts. Every pair of solutions satisfies the listed
+constraints with the same minimum span. We form pointwise 95\% percentile intervals by resampling 64
+whole decoder seeds with replacement 10,000 times, preserving each pair of results. These are exploratory
+comparisons on one generator, with no adjustment for examining several patterns.
+
+\begin{table}[tbp]
+\caption{Sensitivity to the reference shift. Arrows run from integer path labels to span first.
+Recovery and damage count matches among changed paths and errors among stable paths, respectively.
+The last column gives the change in exact agreement on all 8,192 test paths in percentage points
+and its paired interval.}\label{tab:sens}
+\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Reference & Changed & Recovered & Broken & Difference [95\% interval]\\
+\midrule
+$(w,0^{12})$ & 3364 & $2758\to3017$ & $172\to9$ & $5.15\ [3.88,6.54]$\\
+Permuted & 3446 & $2828\to3103$ & $183\to36$ & $5.15\ [3.56,6.81]$\\
+$w^4$ & 5569 & $3978\to4042$ & $70\to40$ & $1.15\ [-0.96,3.28]$\\
+$(1^8,0^8)$ & 2828 & $2595\to2579$ & $68\to51$ & $0.01\ [-1.05,1.12]$\\
+$(1^8,(-1)^8)$ & 4400 & $3768\to3795$ & $56\to57$ & $0.32\ [-1.35,2.12]$\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The two four-row patterns each gain 422 exact matches. With the half-vocabulary unit shift,
+17 fewer stable paths break but 16 fewer changed paths are recovered. With opposite signs on the two
+halves, damage increases by one. In all three broader patterns the interval includes zero. A sparse
+solution can match a sparse reference well, but the experiment does not isolate a causal effect of
+support size. The margins, the calibration set and the ratio of changed to stable paths also vary.
+Moreover adding a common constant to all shifts preserves all pairwise logit differences. For example,
+the last pattern is behaviorally equivalent to a shift of two on just the first eight rows.
+
+\begin{table}[tbp]
+\caption{Choosing up to twelve labels per decoder. Extra scans count provisional four-token generations
+used for selection. Forced counts test paths whose stipulated margins follow from the acquired
+constraints. Exact counts observed matches among all 8,192 test paths.}\label{tab:acquire}
+\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+Rule & Labels & Extra scans & Forced & Recovered & Broken & Exact\\
+\midrule
+Random order &768&0&4557&2942&29&7741\\
+First unforced &767&98304&5677&3049&17&7860\\
+Smallest margin &759&97792&6660&3189&27&7990\\
+Most unforced comparisons &713&93824&7565&3280&23&8085\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+In the second experiment (Table~\ref{tab:acquire}) the policy initially sees no labels and has no access
+to the four shifted rows or the changed-path indicators. Each query returns one complete reference answer.
+Random order uses the first twelve prompts. The others solve with span first, scan the 128 calibration
+prompts each round and skip previously queried or fully forced answers. Choose the first remaining prompt,
+the one whose smallest current top-two gap along its answer is least, or the one with the most unforced
+comparisons. Ties use permutation order. Stop after twelve labels or when no eligible prompt remains.
+Compare the resulting predictions on the same held-out split. For each held-out prompt the implication test
+uses the provisional answer and the entire family satisfying the acquired constraints and box, without
+restricting to optimal edits. Gold answers on those prompts are used only for scoring. Every path counted
+as forced matched the reference.
+
+Counting unforced comparisons gained 344 matches out of 8,192, or about 4.20 percentage points in exact
+agreement over random order, with more matches in 37 seeds, ties in 25 and fewer matches in two. Relative
+to the smallest-margin rule the gain was $100(95/8192)\simeq1.16$ points, with 15 wins, 45 ties and four
+losses. Paired 95\%
+percentile intervals from 10,000 resamples of the 64 whole seeds are $[2.64,5.86]$ and $[0.32,2.17]$
+points, respectively. They describe variation over the constructed decoders under this generator. They do
+not account for method selection or transfer to other architectures. The first-unforced rule broke fewer
+stable paths than the counting rule. The latter saved 55 queries relative to random order at the price of
+93,824 additional provisional generations. With no credit for better answers and ignoring graph costs, a
+label must cost more than $93824/55\simeq1706$ such generations for these savings alone to pay. Batched
+inference and caching can change that price. These scans are a property of the reference implementation.
+
+To test whether the selection gain survives an equal budget ceiling, let $\lambda$ be the cost of
+obtaining and processing one complete label in units of one provisional four-token generation. We charge
+each scan of the 128 prompts 128 units. At most twelve queries and twelve scans cost $12\lambda+1536$. A
+policy taking prompts in random order without scans can therefore buy
+$\min\{128,\lfloor12+1536/\lambda\rfloor\}$ labels. Both policies use the same calibration pool, test
+prompts, family of shifts and span-first solver. We reran the random policy using the initial segment of
+the same permutation at each budget. This is a sensitivity analysis under a common spending limit. Early
+stops can leave some of the limit unused, and the calculation excludes graph operations, batching effects
+and hardware-specific costs.
+
+\begin{figure}[tbp]
+\centering
+\begin{tikzpicture}[x=1.43cm,y=.56cm,font=\footnotesize]
+  \foreach \y in {-2,0,2,4,6} {
+    \draw[black!14] (-.25,\y)--(7.25,\y);
+    \node[left] at (-.25,\y) {$\y$};
+  }
+  \draw[black!55] (-.25,0)--(7.25,0);
+  \draw[black!55] (-.25,-2.55)--(-.25,6.35);
+  \foreach \x/\price/\lo/\est/\hi in {
+     0/16/-2.20947/-1.00098/-.20752,
+     1/32/-1.85547/-.63477/.17090,
+     2/64/-1.06201/.19531/1.19629,
+     3/128/.15869/1.63574/2.97852,
+     4/256/.90302/2.64893/4.32159,
+     5/512/1.98975/3.54004/5.21240,
+     6/1024/2.67334/4.23584/5.90820,
+     7/2048/2.63672/4.19922/5.85938} {
+      \draw[link,line width=.85pt] (\x,\lo)--(\x,\hi);
+      \draw[link,line width=.85pt] (\x-.075,\lo)--(\x+.075,\lo)
+                                   (\x-.075,\hi)--(\x+.075,\hi);
+      \fill[link] (\x,\est) circle (2.35pt);
+      \node[below] at (\x,-2.62) {\price};
+  }
+  \node[rotate=90] at (-1.0,1.9) {Difference in percentage points};
+  \node[below] at (3.5,-3.38) {Cost of one label in provisional generations};
+\end{tikzpicture}
+\caption{Exact agreement on held-out responses at a common budget ceiling. Positive values favor counting
+unforced comparisons over random selection. The label cost doubles at each tick. Bars are pointwise 95\%
+paired bootstrap intervals over decoders.}\label{fig:budget}
+\end{figure}
+
+Figure~\ref{fig:budget} shows why a fixed label count can favor the wrong policy. At $\lambda=16$ the
+random policy could buy 108 labels and matched 8,167 of 8,192 held-out answers, compared with 8,085 for
+the counting rule. At $\lambda=128$ it could buy only 24 and matched 7,951. The counting rule's advantage
+in percentage points was $-1.00$ with interval $[-2.21,-0.21]$ in the first case and $1.64$ with interval
+$[0.16,2.98]$ in the second. At $\lambda=64$ the interval spans zero. These pointwise comparisons do not
+identify a unique break-even price. At $\lambda=128$ random selection still broke fewer stable responses,
+nine versus 23. The policy with the best overall agreement need not be acceptable when preserving existing
+answers is the limiting requirement.
+
+The scans in Table~\ref{tab:acquire} are avoidable in part. Retire prompts once queried or proved
+forced. For the first-unforced rule, stop scanning at the first unforced prompt and resume immediately
+after it in the next round. No earlier prompt can become eligible again. Replaying the selection decisions
+in this order requires 1,839 provisional generations instead of 98,304. Ranking by the count still visits
+51,604 prompts, down from 93,824. A second saving uses Theorem~\ref{thm:tied}. At a prefix already seen,
+reuse the base logits and scalar response and compute $z_{iv}+a_v g_i$ for the current edit. Cache only
+selection prefixes, separately per decoder. Counting distinct prefixes in the visit trace gives 40,407
+prediction sites for the counting rule across 64 runs, at most 980 on one decoder. The replay matched the original
+query sequence, forced count and test score for each seed. These are counts of required evaluations
+under ideal reuse. The audit program recomputes scores to check the trace.
+
+As a sensitivity check, charge a quarter of a generation for each new prediction site and zero for a
+cache hit. The counting rule then fits a ceiling of $12\lambda+256$ on every observed seed. We chose the
+allowance after inspecting the traces. At $\lambda=16$ random order can now buy 28 labels and obtains
+7,999 matches. The counting rule leads by 1.05 points with interval $[-0.32,2.23]$, reversing the
+point estimate in Figure~\ref{fig:budget}. At $\lambda=128$, 14 random labels yield 7,773 matches and
+the lead is 3.81 points with interval $[2.26,5.48]$. Both the ceiling and the accounting change.
+These comparisons cannot predict elapsed time. Storing $V$ scores per cached prefix may itself be
+expensive, and rescoring, graph work, variable prefix lengths and batching affect the result.
+
+The third experiment replaces the first token of the original response to the first calibration prompt
+by its cyclic successor modulo 16. We progressively require zero, one, two or all three original suffix
+tokens, always after the new first token. For the four successive specifications the numbers feasible
+among 64 decoders are $(64,36,26,25)$ with unrestricted real shifts and $(34,20,19,18)$ both in the
+real box and on its integer grid. Now also preserve the original answers to the next eight prompts. The
+corresponding counts are $(9,5,5,5)$ for both real families and $(6,2,2,2)$ on the grid. The unedited
+control gaps all exceed $5.7\cdot10^{-4}$. We replayed every returned integer solution for the full
+four-token requests. Thus suffix preservation alone excludes 39 unrestricted requests. With the suffix
+already required, the controls exclude 20 more and the grid excludes three of the remaining five.
+These failures cannot be inferred from first-token success.
+
+As a separate negative control, replace every centered
+normalization by RMSNorm and regenerate the reference and calibration labels under that architecture. A
+feasible four-row write exists by construction. Applying the invalid fixed-feature calculation
+nevertheless rejected 60 of 64 instances and only two of four returned writes replayed successfully. The
+largest observed absolute logit prediction error on the listed trajectories of those four was 2.36,
+compared with less than $10^{-13}$ for the centered runs. The architecture check is consequential in both
+directions.
+
+We repeated the feasibility calculations for the bias control and both successor experiments using an
+independent implementation. We treated each recorded binary64 logit and response as its exact rational
+value and set the gap to $1/10^6$ exactly. Starting all labels at zero, in each sweep replace each label
+by the maximum of its old value and all bounds supplied by incoming edges, using the previous sweep. After
+$j$ sweeps these labels are maximum weights of paths with at most $j$ edges, by induction. Without
+positive cycles, deleting repeated vertices gives an optimum in at most $V-1$ edges, so a strict increase
+on sweep $V$ proves infeasibility. The final maximum tests the box via Theorem~\ref{thm:span}. All
+decisions agreed, including those after rounding edge weights upward for integer codes. This check is
+exact conditional on the recorded features. It cannot certify exact real-valued evaluation of the
+attention and normalization operations. In the centered decoders, over all prefixes on the original and reference paths, the
+largest absolute difference between the tied forward pass under the reference edit and the predicted
+readout-only logits was below $6\cdot10^{-15}$. Minimum reference gaps exceeded $2.07\cdot10^{-6}$ with
+centering and $3.54\cdot10^{-5}$ with RMSNorm. The rejection of feasible reference labels under RMSNorm
+therefore cannot be explained by an insufficient reference gap.
+
+As a check on \eqref{eq:frontier}, we assigned each directed edge on three tokens either no bound or
+an integer from $-2$ to $2$. Of $6^6=46,656$ graphs, 13,864 admitted shifts in $\{-1,0,1\}$.
+For caps zero, one and two, enumeration of all 27 assignments gave 27,240 feasible graph--cap pairs.
+For each, the formula matched every tight difference bound, including those involving the reference,
+and the antichain criterion gave the exact minimum number of changed rows.
+We also enumerated all $5^5$ codes in each of 500 five-row instances,
+including 261 feasible ones, verifying both objective orders. On four-row problems, enumeration over $3^4$
+codes agreed with the implication test on 680 path queries. The reduced distance calculation agreed with
+the dense one on 500 additional graphs, including 250 feasible cases in which the compressed cut was also
+checked. A synthetic graph with 50,000 vertices and 18 core vertices retained
+$18^2+2\cdot18(50000-18)=1,799,676$ distance entries instead of 2.5 billion. The run checked one recovered
+potential against every supplied edge. It did not time an LLM or run a full sparse optimization at that
+size. The exact results concern the specified inequalities. Borderline numerical decisions in deployed
+models require explicit error bounds before taking a ceiling or deciding the sign of a cycle.
+
+The \LaTeX{} source contains the complete Python program after the end of the manuscript. To extract it, copy the lines beginning with \verb|%PY| followed by a space and remove those four initial characters. Save the result as \texttt{paper\_checks.py} and run \texttt{python3 paper\_checks.py} in an empty directory with NumPy installed and assertions enabled. The program prints the checks, sensitivity analyses and budget comparisons and writes the main per-seed records to \texttt{weight\_edit\_results.csv}. We used Python 3.12.16 and NumPy 2.3.5, with \texttt{default\_rng} seeds 0 through 63 for the decoders and 7265 for each paired bootstrap.
+Floating-point reductions can vary across platforms. Replay tests use the stated margin without subtracting a tolerance. No checkpoint, external dataset or network connection is required to reproduce the constructed experiments.
+
+\section{Evidence from pretrained models}\label{sec:evidence}
+
+A factual edit requires both a place to write and a specification of what to write there. Early work on
+knowledge neurons associated individual BERT feed-forward units with answers to fill-in-the-blank
+questions \cite{r89}. Causal tracing follows how activating or restoring a representation changes a
+prediction. A site important to the unmodified computation need not be the best place to introduce a new
+rule, as Hase et al.\ demonstrated by comparing localization with editing outcomes \cite{r35}. One reason
+follows from Theorem~\ref{thm:write}. An activation may be indispensable to the correct answer and
+simultaneously so close to protected activations that changing its contribution is costly. Conversely, a
+downstream readout can change a decision without having been the locus of the original fact. Evidence that
+an intervention works at a site is weaker than an account of where the model represented the fact before
+editing.
+
+Forward Pass Shift \cite[Table~1 and Appendix~I]{r27} takes the input $h$ to a feed-forward output matrix
+from a forward pass and uses an output-embedding direction $u$ for the target token. The authors selected
+the layer and scale by a sweep. In column notation a scaled write has the form $D=\alpha uh\trans$. Its
+action at $h$ is $\alpha\norm{h}^2u$. This explains the dependence on activation scale and layer
+selection. It is not the solution for an arbitrary desired internal value. On GPT-2 XL, for 1,000
+CounterFact edits each starting from the original checkpoint, the method and ROME both achieved 99.4\%
+top-choice accuracy on the first token of the directly requested target. Paraphrase accuracy was 41.6\%
+for Forward Pass Shift and 71.9\% for ROME. Accuracy on neighboring prompts, which should retain their
+answers, fell from 11.21\% to 6.02\% with the forward write and to 10.91\% with ROME. The baseline is low
+under this particular criterion. The controlled comparison concerns a single token and independent writes.
+It cannot establish full-name generation, accumulation of a thousand facts in one checkpoint, or reasoning
+with those facts.
+
+ROME optimizes an internal value before making a rank-one update. The original implementation uses second
+moments estimated from 100,000 token states and up to 20 Adam steps for the value
+\cite[Appendix~E.5]{r28}. MEMIT distributes a batch of desired changes across several feed-forward
+projections \cite{r29}, whereas EMMET formulates the corresponding equality-constrained batch problem
+\cite{r30}. For 10,000 CounterFact edits on GPT-J, MEMIT reports 98.9\% efficacy and 88.6\% paraphrase
+success with neighborhood preservation falling from 83.5\% to 73.7\%. That evaluation asks whether a
+desired continuation outranks a competitor, a weaker condition than ranking first across the vocabulary.
+In the serial timing breakdown, optimizing targets accounts for $6.54/(6.54+0.90)\simeq 88\%$ of the total
+7.44 hours \cite[Table~2 and Appendix~B.4]{r29}. The other 0.90 hours include more than the solve. Making
+all that work free would speed this run by only $7.44/6.54\simeq 1.14$ times. Batching target construction
+changes this comparison. A fast analytic write can coexist with substantial training-like computation
+elsewhere. MEND instead amortizes part of the task through a separately trained editor acting on gradients
+\cite{r90}. MobiEdit estimates update directions using forward evaluations on constrained devices
+\cite{r42}. They address different budgets.
+
+The difference between storing answers and using them can be quantified even when only aggregate scores
+are available. Let $A$ be the event that the model recalls every component fact on individual probes for a
+case and $B$ the event that it answers at least one of three direct multi-hop questions for that same
+case. Each probability below is an empirical fraction under uniform sampling of the cases. Since
+$\Pr(A\cap B)\leq\min\{\Pr(A),\Pr(B)\}$, the proportion that passes all component probes but fails every
+multi-hop formulation satisfies
+\begin{equation}\label{eq:marginal}
+ \max\{0,\Pr(A)-\Pr(B)\}\ \leq\ \Pr(A\cap B^c)
+ \leq\ \min\{\Pr(A),1-\Pr(B)\}.
+\end{equation}
+Both bounds are sharp given just the marginals, by placing as many or as few of the $B$ successes within
+$A$ as the counts permit. In particular, if both percentages are rounded to the nearest tenth of a point,
+subtracting an additional $0.1$ point from the difference gives a conservative lower bound. The
+calculation requires neither independence nor monotonicity of the edit.
+
+A further question is whether both prompting protocols fail on the same cases. Let $C$ denote at least one
+successful multi-hop answer under chain-of-thought prompting, which requests intermediate reasoning. Since
+$\Pr(B\cup C)\leq\Pr(B)+\Pr(C)$, at least $(\Pr(A)-\Pr(B)-\Pr(C))_+$ of cases have $A$ but neither
+success. This is sharp from the three marginals alone, by covering as much of $A$ as possible with
+disjoint successes until $A$ is exhausted. The result also holds for any number of protocols, subtracting
+each marginal once. If a percentage with one decimal place is reported as $t/10$ on 3,000 cases, nearest
+rounding restricts the count to $3t-1$, $3t$ or $3t+1$ because the half-width is 1.5 cases. Use the
+smallest possible count for $A$ and the largest for each subtracted event.
+
+\begin{table}[tbp]
+\caption{MQuAKE-CF, revised three-thousand-case set \cite[Table~3]{r91}. Left of the vertical gap are
+reported percentages. The last three columns are lower counts among all cases, each requiring $A$, for
+failure under direct prompting, under chain-of-thought prompting or under both.}\label{tab:mquake}
+\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrr@{\hspace{1.8em}}rrr@{}}
+\toprule
+Model & Editor & $A$ & $B$ & $C$ & Direct & CoT & Both\\
+\midrule
+GPT-J & ROME & 84.6 & 7.4 & 19.9 & 2314 & 1939 & 1716\\
+GPT-J & MEMIT & 91.3 & 7.0 & 11.8 & 2527 & 2383 & 2172\\
+Vicuna-7B & ROME & 92.1 & 6.9 & 12.1 & 2554 & 2398 & 2190\\
+Vicuna-7B & MEMIT & 84.4 & 4.9 & 6.7 & 2383 & 2329 & 2181\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The published conference version and the authors' revised benchmark differ. The authors report resolving
+conflicts across cases and recommend the second subset \cite{r36,r91,r92}. Their single-case protocol
+resets edits between instances. Changes between releases cannot be attributed to conflict removal alone.
+Under the original GPT-J MEMIT rates $94.0$ and $8.1$, the integer lower bound for direct failure with
+complete recall is $2819-244=2575$. In the revised Table~\ref{tab:mquake}, the corresponding calculation
+is $2738-211=2527$, or at least $84.23\%$ of all cases. Subtracting up to 355 further successes gives
+$2172/3000=72.4\%$ for failure under both protocols. Conditional on $A$, direct failure is at least
+$1-211/2738>0.922$. The edit-wise success rate of $96.2\%$ has a different denominator and cannot replace
+$91.3\%$. If the four experiments use identical cases, at least $2314+2527+2554+2383-3\cdot3000=778$ cases
+have complete recall but no direct success in \emph{every} row, by bounding the union of the four
+complements.
+
+These counts are implications of matched, pooled rates rounded as stated, without access to item-level
+predictions. If each displayed percentage could deviate by $e$ percentage points, the revised GPT-J MEMIT
+direct and joint lower percentages weaken to $(84.3-2e)_+$ and $(72.5-3e)_+$. They are sample bounds and
+do not show that an edit destroyed an intact reasoning process. A change of phrasing, failure to access
+the new answer in context, a defective intermediate inference or a scoring artifact can produce the same
+record. To distinguish them, supply the gold intermediate answer, hold the relation constant across
+paraphrases and repeat on the unedited model with the changed facts in context.
+
+Long edit histories raise a different problem. If a sequence $D_1,\ldots,D_j$ is applied to one matrix
+with a fixed earlier key $k_i$, then subsequent drift on that key is $\sum_{\ell>i}D_\ell k_i$. Exact
+protection of earlier keys prevents this drift but progressively shrinks the orthogonal complement
+available for independent residuals. Redundant keys need not consume additional dimensions, and
+distributed edits change the keys themselves. Thus a rank count cannot predict a universal number of
+editable facts. In a 20-batch protocol of 100 edits each, AlphaEdit reported Llama~3 8B rewrite,
+paraphrase and neighborhood scores of 98.90, 94.22 and 67.88 percent, respectively, versus 89.48 percent
+on neighbors before editing \cite[Table~1]{r31}. A replication found that the relative advantage varied
+with architecture and edit history \cite{r32}. In a 100-batch protocol of 100 edits, RLSEdit obtained
+89.94, 72.84 and 60.56 percent on Llama~3 8B. The first 500 cases, reevaluated after all 10,000 edits, had
+a rewrite score of 71.22 percent, and on Qwen2.5-7B AlphaEdit led on paraphrase and neighborhood measures
+\cite{r33}. Anchoring the norms of solved values has also delayed failure over long edit sequences
+\cite{r34}. The different histories and baselines preclude a ranking based on the headline rewrite
+percentages alone.
+
+A correction to an erroneous fact and an update to a fact that used to be true call for different tests.
+If an organization moves from Lima to Oslo, a dated question about its previous headquarters should still
+elicit Lima. A question about the current country should elicit Norway even when the written target was
+Oslo. Tests should include repeated changes to the same entity, long separation between subject and
+relation, cross-lingual and inverse queries, and generation beyond the first target token. These issues
+are treated separately in temporal editing, WikiBigEdit, multilingual evaluations, repeated-entity probing
+and long-output editing \cite{r38,r37,r39,r40,r41}. A versioned external knowledge store provides a useful
+control for time-sensitive queries because the system can choose a record by date and preserve its
+provenance. That choice incurs retrieval and context costs. The comparison should hold the source facts
+and the time of the query fixed.
+
+Behavioral editing often begins with a contrast between matched prompts. An estimated output direction $u$
+and a feature detector $v$ give $Dx=u(v\trans x)$, a response whose strength depends on the input. This
+differs from adding a constant vector to every activation. A constant intervention can be folded into an
+affine bias when that bias is available at the same point in the computation. A gate that inspects the
+full conversation may require additional computation. Training-Free Task Vectors \cite{r43} estimates
+weight changes from activation statistics. For Llama~3.1 8B Instruct the reported sycophancy score under
+trait-eliciting prompts fell from 92.06 to 14.62 with MMLU moving from 68.26 to 68.42 percent. The first
+number is a judge's score, not the fraction of all conversations involving unjustified agreement. In
+Steer2Edit, a component-level intervention on Llama~3 8B Instruct improved forced-choice TruthfulQA from
+40.3\% to 53.1\% while an unrelated three-task mean fell from 65.8\% to 62.7\% with QwQ labels. With
+Claude labels, the two edited scores were 50.6\% and 66.3\% \cite[Table~17]{r44}. Broad utility and the
+ability to agree with a correct user both belong among the controls.
+
+A specific failure distribution can make behavioral changes easier to interpret. SWEET estimates
+directions from up to 20 original--distractor pairs and suppresses contributions from selected heads and
+neurons. Choosing the fraction to edit also used a calibration pool of 100 MATH-500 problems and their
+perturbations, excluded from final evaluation \cite[Appendix~A]{r45}. Across five reasoning models and five math benchmarks the authors report average gains of 11.8
+percentage points on perturbed problems and 2 points on clean ones \cite{r45}. A useful counterexample is
+a superficially irrelevant detail that changes the mathematical answer. ThinkEdit addresses the converse
+problem of reasoning that stops too early \cite{r46}. StratEdit uses length-related Fisher information
+from sampled trajectories, a derivative-based method even without reinforcement learning \cite{r47}. LASER
+selects a layer and truncation level to modify singular components \cite{r48}. In its Table~1, GPT-J
+CounterFact recall improved from 13.1\% to 24.0\%, while a separately chosen HotPotQA configuration
+yielded little change. Selecting a rank using task scores is a form of search, and rebuilding a full-size
+dense matrix after truncation leaves its dense multiplication cost unchanged.
+
+There is a hierarchy of removal claims. A behavior can become less frequent, a linear probe can lose a
+signal, and privileged evaluation can still recover the information. LEACE provides a closed-form
+guarantee for a specified class of linear predictors on representations \cite{r88}. The guarantee does not
+cover every nonlinear readout. A strong refusal direction was identified in 13 chat models \cite{r50}, and
+later work identified multiple independently effective directions \cite{r51}. In a Llama~2 7B Chat
+experiment, Steer2Edit increased the average safety score on attack sets from 49.9\% to about 88\%, while
+its utility measure fell from 35.5\% to 28.0\% and benign over-refusal on the hard subset of OR-Bench
+increased from 60.1\% to 66.4\% \cite{r44}. Cross-language transfer and robustness to conflicting
+instructions vary across prompts and populations \cite{r49,r52}. A refusal count cannot establish deletion
+of a fact, or even correct recognition of why a request is inappropriate.
+
+GROM suppresses activity on forget examples while penalizing changes on retain examples using a
+regularized linear solve \cite{r53}. On TOFU-10\% with Llama~3.2 1B Instruct the reported update took 0.5
+minutes versus 2.5 for SimNPO on one H100, excluding loading, preprocessing and final evaluation. In a
+separate study, the BOOKS forget-set continuation overlap for NPO with gradient descent on the retain set
+rose from 0.4 to 66.0 on a 100-point scale after four-bit quantization. Answer overlap rose from 13.4 to
+31.9 \cite[Table~1]{r54}. These are text overlaps, not counts of recovered facts. This result should not
+be attributed to GROM. It establishes a reason to run recognition, extraction, paraphrase and precision
+tests on the released artifact \cite{r55}. Similarly, a study demonstrating that some edits can be
+behaviorally reversed \cite{r56} offers no guarantee of byte-for-byte recovery. An exact rollback requires
+the original checkpoint or sufficient lossless reconstruction information.
+
+A different test of capability becomes possible when several groups investigate the same public
+checkpoint. The resulting comparisons help distinguish a repair to generation from an improvement in the
+underlying task. In experiment~8 of Takehi et al.\ \cite{r1}, an editor
+inspected Qwen3.5-0.8B, selected practice questions and changed a direction written by two feed-forward
+blocks. The authors report addressing 131,072 entries, about 0.016\% of the model. The number of allowed
+forward requests is easy to misread. One request could ask the target to answer up to 512 problems or
+process up to 1,024 texts. The editor's own reasoning and code generation were additional costs.
+Table~\ref{tab:loop} uses thinking mode, temperature 0.6, top-$p$ 0.95, top-$k$ 20, presence penalty 1.5
+and a 32,768-token limit. Scores average four generations per MATH-500 question and two per item on GSM8K
+and IFEval.
+
+\begin{table}[htbp]
+\caption{Repair under different search budgets in \cite[experiment~8]{r1}. All entries are percentages.
+The final column is the share of MATH-500 generations reaching the token limit. Each row is a budget
+condition, not an increment applied to the preceding checkpoint.}\label{tab:loop}
+\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Batched forward requests & MATH-500 & GSM8K & IFEval & At token limit\\
+\midrule
+Unedited & 7.9 & 13.8 & 21.0 & 93.0\\
+10 & 12.3 & 25.7 & 49.0 & 87.2\\
+25 & 14.1 & 25.1 & 39.9 & 86.4\\
+50 & 48.1 & 67.1 & 62.3 & 33.1\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The decline in truncations accompanies a substantial improvement in mathematical and instruction-following
+scores. It does not identify a causal decomposition. A response can contain a valid answer before hitting
+a limit. For a strict score that requires an accepted parse, let $q$ denote the parse rate and $a$ the
+correctness rate among parsed outputs. The measured success fraction is then $p=qa$, with $a$ arbitrary if
+$q=0$. One exact decomposition is $p_1-p_0=(q_1-q_0)a_0+q_1(a_1-a_0)$. The second term compares
+populations with potentially different questions, so a change in $a$ is not a causal estimate of improved
+reasoning. Score paired questions, retain the original outputs and distinguish an unparsed but recoverable
+correct answer from an incorrect completion. For the numbers in Table~\ref{tab:loop} it would be invalid
+simply to set $q$ equal to one minus the cap rate. Indeed, if the two unedited rates refer to the
+same 2,000 draws and are rounded to the nearest tenth of a point, at least
+$7.85+92.95-100=0.80$ percent, or 16 draws, were both scored correct and at the limit.
+
+Yang et al.\ \cite[Tables~2 and 15]{r2} reproduced a change from 7.6\% to 51.7\% on MATH-500. Their
+non-thinking configuration scored 48.6\%, recovering $(48.6-7.6)/(51.7-7.6)\simeq93\%$ of the gain. It
+also changed temperature from 0.6 to 0.7 and top-$p$ from 0.95 to 0.8, so the mode switch is not isolated.
+At equal ceilings of 32,768 tokens, a vote over four non-thinking samples capped at 8,192 each scored
+56.1\%, using 15.1 thousand tokens on average against 21.9 thousand for one edited draw. Unparsed
+samples abstain, no votes score zero and tied answers share credit. The comparison
+was close on GSM8K, whereas the edit led this vote by 5.5 points on MMLU-Pro math. A decoding control can
+explain much of a gain on one test and leave a material gap elsewhere. An independent experiment obtained
+58.1\% from 6.7\% through output-level changes \cite{r3}. A discrete solver working on the previously
+identified layers obtained 54.6\% against 51.7\% for the agent's patch under its comparison \cite{r5}. In
+a different intervention, escaping loops also halved verbatim copying \cite{r4}. On a Gemma~3 270M model
+that rarely looped, the original group's MATH-500 comparison at 50 requests was 6.8\% versus 7.0\%
+\cite{r1}. Taken together these results support a repair interpretation. They also suggest a concrete
+regression test using repetitions required by the task, such as quotations, repeated literals and exact
+transcription.
+
+Empirical reach is relative to the decoding rule and budget. With finite logits, unrestricted
+positive-temperature softmax in exact arithmetic gives every finite token sequence positive probability
+as a prefix, provided it fits the context and generation limits and no earlier stop intervenes. This
+follows by multiplying the positive conditional probabilities. Mere positive probability therefore
+makes a poor definition of skill. A practical experiment
+draws a development sample of unedited trajectories to identify difficult questions, then independently
+compares the patch with fresh base trajectories, a tuned decoder and a positive control on the selected
+questions. If independent attempts at a fixed item have success probability $p$, the chance of observing
+zero successes in $n$ draws is $(1-p)^n$. Even zero of 32 therefore gives a one-sided 95\% upper limit of
+$1-0.05^{1/32}\simeq 8.94\%$ for that fixed setting. The limit cannot simply be transferred to an
+adaptively selected family of prompts. A patch can be valuable by increasing reliability on difficult
+questions even if the data cannot establish that it adds a previously absent computation.
+
+The probability of finding a usable patch must also include searches that fail. In AWE-bench \cite{r7}, 12
+editors made 69 runs over three tasks on Qwen3.5-0.8B. Ten runs closed at least three quarters of the gap
+to a reference, four also met the numerical preservation criteria, and one passed the strict panel audit.
+A disputed interpretation of permitted computations on stored activations separated the last two counts.
+IWIBench \cite{r9} found that the best configuration by macro reward increased target successes from 104
+to 284 of 551, retaining 2,222 of 2,288 initially correct controls over 30 selected, separately edited
+Gemma~3 4B IT development episodes. That does not imply simultaneous retention after installing every
+patch. No tested editor earned positive reward on the structured-response objective. OpenWSP \cite{r8}
+spans 152 tasks on recipients from 360 million to 1.7 billion parameters. Its leading score of 51.0 is a
+normalized improvement index on a 100-point scale, not a pass rate. A forward analytic method later
+reported 86.49 against 77.93 for a compared agent on a 14-task behavioral subset \cite{r11}. Only that
+shared subset supports the comparison.
+
+Tool use, feedback and persistent state complicate the attribution of apparent self-improvement. A frozen
+editor can modify a separate execution copy, or an accepted change can become part of the editor that
+proposes the next one. Smaller models sometimes fail to produce a viable self-edit, and random search can
+be competitive under some protocols \cite{r12,r14,r15}. In SELFWRITE, five generations on Qwen3.8-27B
+raised held-out DAPO-Math average accuracy over four samples from 76.30\% to 77.75\% and the probability
+of at least one success among four from 82.60\% to 84.80\% \cite{r13}. In another study six of 16 editing
+trajectories retained the original weights after validation \cite{r10}. A convincing claim that the editor
+itself improved would require the updated and original editors to work on fresh target copies and unseen
+editing tasks with equal tools, tokens and selection budgets. Measuring only the evolving solver cannot
+identify that effect.
+
+There are stronger forms of evidence for installing a specific computation. Tracr compiles explicitly
+given programs for such operations as sorting and checking parentheses into constructed transformers
+\cite{r16}. ALTA supports transformer programs including repeated computation \cite{r17}. These
+constructions supply a known target algorithm but pose no obligation to preserve all the functions of an
+unrelated pretrained model. WeightCode studies a more constrained change \cite[Table~2]{r18}. In the SCAN
+command task a specialized transformer had seen the primitive \emph{jump} by itself and had learned how to
+compose other actions. Given the interpretation grammar, 64 old commands and the primitive row, a program
+changed 257 entries, moving the embedding and adjusting the readout. Exact match on previously unseen jump
+compositions rose from zero to 99.8\% with unchanged measured performance on old commands. A harder
+construction rose from 17.6\% to 89.6\% at a cost of 25,056 changed entries and 0.3 percentage points on
+old commands. The first experiment is particularly good evidence for binding a known primitive to a
+reusable rule. It does not imply that 257 numbers can teach an arbitrary language model an unfamiliar
+grammar.
+
+An explicit procedure inside an LLM requires an interface as well as a computation. If an added module has
+a gate $G$, success is $\Pr(G)\Pr(\text{correct}\mid G)+\Pr(G^c)\Pr(\text{correct}\mid G^c)$, with
+zero-probability branches omitted. A low gate rate on novel formulations can dominate excellent execution
+once invoked. Rivadeneira Quintero, Hardy and Domingue \cite[version~2, Table~8]{r19} measured the same
+written multiplier on Qwen2.5-1.5B-Instruct with greedy, single-precision decoding. Bare products of one
+to twenty digits rose from 13.1\% to 100.0\% over 1,000 items. The edited model also scored 100\% with preceding text, inside a system
+message and in a second turn (100 items each). The multiplier was gated to a specific syntax.
+Where the gate stayed closed, its accuracy as a computing device was never tested.
+Alternative wording stayed at 10.0\% over
+100 items, word problems at 12.0\% over 100, and GSM-Hard at 36.8\% over 400. The diagnostic sets were unsealed. In the larger composite, none of 128,605 new tensors belonged to the host. Of 82 modules,
+35 contained fitted or optimized constants and 24 used practice-answer supervision somewhere, with
+overlapping categories. The composite multiplier used a linear program \cite[p.~17]{r19}. The 82 modules
+brought total parameters to 4.9 billion, with at most 1.91 billion active per prompt. For BIG-Bench Hard,
+the authors report about $1.02$ times the host's arithmetic work, yet the faster implementation on
+practice items took $3.1$ times the host's time for single inputs and $2.0$ times at batch eight on an
+L40S \cite[Appendix~H]{r19}. A separate compiler reports high bounded-arithmetic accuracy with additional
+capacity \cite{r20}. Repurposing infrequently routed experts can keep tensor shapes fixed \cite{r21}, but
+absence of activity on calibration text does not establish that an expert is redundant on rare domains.
+
+Prompts supply a different kind of specification. In a linearized attention architecture, the contribution
+of a fixed context can sometimes be converted exactly into bias terms \cite{r22}. In ordinary softmax
+attention a query $q$ weights cached keys $k_i$ proportionally to $\exp(q\trans k_i/\sqrt{d_k})$, where
+$d_k$ is the key width. Changing $q$ changes the contribution of a fixed prefix, including the
+normalization of all other positions. A blockwise equivalence that produces a patch depending on the
+current token therefore does not imply that one fixed patch reproduces a context for all future queries
+\cite{r23}. A practical alternative fits changes to matched hidden states with and without the
+instruction. On Gemma~3 1B IT, a patch estimated from ten completions scored 92.74 versus 97.37
+with the prompt on 100 held-out French words translated to English. These are BERT semantic similarity
+scores on a 100-point scale. The experiment does not report the fraction of words translated exactly.
+On a separate 32-entry dictionary, retrieval accuracy fell from 91\% for the construction queries to
+42.7\% under a different template for the same entries \cite[Tables~3 and 5, Appendices~B and C]{r24}.
+Both forward passes during construction included the response.
+
+Skianis and Likas \cite[Table~12 and Appendix~A.9]{r25} tested six word-mapping tasks on Qwen2.5-0.5B,
+including antonyms, translation and simple numeric functions. An agent shown one template achieved 92.6\%
+on it and 32.3\% averaged over four templates. Showing the same editor four templates raised their mean to
+77.9\%, while its original-template score fell to 83.8\%. The median number of modified entries rose from
+545,664 to 8,715,983. On five further wordings withheld from the editor, the four-template patches reached
+20.9\%, compared with 79.9\% for 16 demonstrations expressed in each test wording. This comparison favors
+a context that can change with the question, which is exactly the flexibility a static patch gives up. A
+fair serving comparison should include cached prefixes and the cost of rebuilding the patch after a
+template revision. Learned compilers move much of this cost earlier. For example, Program-as-Weights uses
+a four-billion-parameter compiler trained on ten million examples to produce a discrete pseudo-program and
+adapters for a smaller interpreter \cite{r26}. Its marginal construction cost and its initial training
+investment answer different questions.
+
+Finally, another trained model can supply the needed behavior. With related checkpoints
+$\theta_0,\theta_1,\theta_2$, a task-arithmetic merge is
+$\theta_0+a(\theta_1-\theta_0)+b(\theta_2-\theta_0)$ \cite{r59}. TIES trims small differences and resolves
+conflicting signs, while DARE drops and rescales differences stochastically \cite{r60,r61}. Inverted
+random retention preserves a coordinate in expectation, since $\E[M\Delta/p]=\Delta$ for $M$ Bernoulli
+with parameter $p>0$. It need not preserve the network's nonlinear output in expectation. A sparse
+difference also leaves the shared base dense. Under assumptions on donor training, a weight-difference
+Gram matrix can approximate an uncentered activation second moment up to scale, potentially removing a
+calibration pass \cite{r86}. Equal tensor sizes alone do not ensure a meaningful merge. Permuting hidden
+units in a two-layer network and applying the inverse permutation to its readout preserves its function
+for elementwise activations, yet averaging the permuted and original units need not preserve it. Check
+ancestry, channel order, token IDs, tied parameters and positional conventions before attributing a poor
+merge to incompatible skills.
+
+Validation can cost much more than tensor addition \cite{r62}. An evolutionary merge improving Japanese
+mathematical question answering from 30.0\% for the best 7B input to 52.0\% for a 7B candidate used 1,000
+candidate evaluations on 1,069 separate calibration items. The 250 test items required a correct number
+and Japanese reasoning \cite{r63}. In an eight-shot comparison of three selected Llama~3.1 8B mathematics
+specialists with nine language--mathematics layer swaps, the Swahili MGSM mean rose from 29.5\% for the
+math specialists to 32.4\% for the swaps, while Japanese went from 42.7\% to 38.5\% \cite[Table~1]{r64}.
+Different group sizes and pairings limit causal interpretation. Changing the tokenizer can sharply reduce measured performance even with fixed transformer blocks. Transplanting a Llama tokenizer into Mistral NeMo by reconstructing embedding rows
+over shared anchors (OMP-K64) reduced zero-shot MMLU from 64.52\% to 62.22\% while five-shot GSM8K
+with flexible answer extraction fell from 55.88\% to
+14.63\% \cite[Tables~1 and 2]{r68}. Different segmentation of digits is a plausible contributor. The comparison
+does not isolate it from every other effect of replacing the tokenizer.
+
+\section{Compression and the cost of a correct answer}
+
+A small edit, a small model and a cheap generation are three separate properties. A rank-one update to a
+$4096\times4096$ matrix is conventionally stored as two vectors totaling 8,192 scalars, or 16 KiB at two
+bytes each. Merged into the original matrix it can change every entry while retaining the same 32 MiB
+dense storage and multiplication cost. Separate factors add arithmetic even when kernel fusion hides the
+latency. In contrast, replacing the whole $m\times n$ matrix by two factors of inner dimension $r$ uses
+$r(m+n)$ scalars, fewer than the original only when $r<mn/(m+n)$. Two kernel launches, intermediate
+storage and hardware utilization then determine the latency. FLAT-LLM reports $1.68$ times decoding
+throughput at 10\% overall compression for Llama~2 7B, batch 64 and 256 generated tokens \cite{r78}. Such
+a throughput measurement is not a forecast of the time taken by a single interactive request.
+
+For $N$ parameters stored at $b$ bits, $Nb/8$ bytes is the ideal packed payload. Eight billion entries
+occupy 16 decimal GB at 16 bits and 4 GB at four bits. The allocation also includes scales, any zero
+points, higher-precision layers, temporary storage and the key--value cache. In ordinary cached attention,
+$L$ layers with $h$ key--value heads of width $d$, context length $T$ and $s$ bytes per scalar need
+approximately $2LThds$ bytes per sequence for keys and values. With $(L,T,h,d,s)=(32,32768,8,128,2)$ the
+result is 4 GiB, already comparable to the nominal four-bit weight payload. Unshared caches grow with the
+number of active sequences. Reducing the precision of the weights alone cannot remove this cost. ReCalKV
+changes the projections by reordering heads and calibrating low-rank representations. Its eight-task
+LongBench mean on Llama~2 7B fell from 44.52 to 40.53 at 50\% cache reduction and to 29.62 at 70\%
+\cite[Table~2]{r79}. Extending a positional convention is yet another operation. The no-fine-tuning
+setting of LongRoPE reported up to eightfold extension, whereas the two-million-token result involved
+training \cite{r70}.
+
+For invertible $A$, the identity $(W_2A^{-1})(AW_1)=W_2W_1$ holds in exact arithmetic. This change of
+basis can reduce rounding error without altering the exact function. A generic rotation does not commute
+with an elementwise nonlinearity. The transformation must respect residual additions, normalization,
+shared channels and positional operations. SmoothQuant moves scale between weights and activations before
+eight-bit execution \cite{r72}. QuaRot uses compatible rotations to distribute outliers before
+low-precision evaluation \cite{r74}. AWQ selects channel scaling based on activation statistics
+\cite{r73}, whereas SINQ can derive a second axis of scaling from the weight matrix alone \cite{r84}. GPTQ
+uses calibration data to compensate for the effects of earlier rounding decisions on the remaining weights
+\cite{r71}. These procedures vary in their need for target examples, their sensitivity to the calibration
+distribution and their reliance on specialized kernels. Their published speedups should be read with those
+differences in view.
+
+\begin{table}[tbp]
+\caption{Selected comparisons without recovery fine-tuning. Rates refer to the indicated hardware and
+workload. The last column reports the change in each paper's own quality measure.}\label{tab:systems}
+\small
+\begin{tabularx}{\linewidth}{@{}L{.205\linewidth}YY@{}}
+\toprule
+Method and model & Resource comparison & Quality comparison\\
+\midrule
+GPTQ, OPT-175B \cite[Tables~5--6]{r71} &
+16 to 3 bits. At batch one and length 128, 230 to 71 ms/token on five versus one A100 80 GB GPUs. &
+WikiText-2 perplexity rose from 8.34 to 8.68. Lower perplexity indicates better next-token prediction.\\
+QuaRot, Llama~2 70B \cite{r74} &
+Four-bit weights, activations and cache. The $3.33\times$ prefill result is for one block on an RTX 3090,
+batch 32, length 2,048. &
+Six-task mean accuracy fell from 77.07\% to 75.98\%. On 7B the corresponding change was 69.82\% to 65.64\%.\\
+SliceGPT, Llama~2 70B \cite{r77} &
+At 25\% slicing, batch one and length 128, 125 to 110 ms/token on four versus three A100 40 GB GPUs. &
+With Alpaca calibration, five-task mean accuracy fell from 76.57\% to 73.59\%. On 7B the mean fell from
+69.00\% to 60.91\%.\\
+DERN, Mixtral 8$\times$7B Instruct \cite[Tables~2 and 4]{r80} &
+Eight to six experts, 88.7 to 66.0 GB, 7,962.9 to 9,395.0 tokens/s in vLLM on two H100s at FP16,
+concurrency 64, over 1,024 C4 samples. &
+Nine-column mean fell from 80.88\% to 80.04\%, while MMLU fell from 69.01\% to 65.10\%.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Prefill processes the input prompt in parallel. Autoregressive decoding then repeatedly predicts a new
+token and extends the cache. A speedup for one prefill kernel cannot be substituted for an end-to-end
+decoding measurement. Changing device count further separates latency from resource cost. The SliceGPT
+comparison in Table~\ref{tab:systems} gives a 12\% reduction in latency per token and a 34\% reduction in
+allocated GPU-milliseconds per token, since $4\cdot125=500$ and $3\cdot110=330$. The latter assumes each
+device is reserved throughout the interval. Neither figure measures energy. In a mixture of experts a
+router selects a subset of feed-forward modules for each token. Reducing the number of resident experts
+from eight to six while still selecting two can save substantial memory without proportionally reducing
+active arithmetic. Changes in communication and memory traffic can nonetheless improve measured
+throughput, as in the DERN comparison.
+
+The format of sparsity matters even at a fixed zero count. SparseGPT uses second-order reconstruction to
+compensate for deleted weights \cite{r75}. Wanda selects weights using magnitude and activation norms
+\cite{r76}. On Llama~2 70B the Wanda seven-task mean was 67.08\% dense, 67.03\% with 50\% unstructured
+sparsity and 64.14\% when two entries were retained in each group of four. On original LLaMA 7B the
+corresponding scores were 59.99\%, 54.21\% and 48.53\%. The more regular constraint can unlock hardware
+support but removes choices available to unstructured pruning. A dense multiplication with some zeros
+ordinarily makes no use of those savings. An alternative is to remove entire attention sublayers.
+GatePrune ranks them using query--key coupling without calibration runs. In its third version, removing 16
+of 40 attention sublayers from Llama~2 13B changed a seven-task mean from 67.83\% to 66.38\%
+\cite[Table~2]{r85}. Removing an attention sublayer leaves the corresponding feed-forward computation in
+place.
+
+Depth changes can affect how generation quality scales with the test-time budget. Removing just a few
+blocks substantially impaired the ability of some reasoning models to benefit from longer computation
+\cite{r81}. In the other direction, a search over repeated contiguous blocks in the Bielik family improved
+the 4.5B model's mean on nine Polish tasks by 5.63 percentage points, or 2.45 with one influential task
+removed. The gain for the 11B model was below one point and within the reported noise \cite{r69}. Sharing
+repeated weights can hold the parameter payload fixed while increasing serial operations and cache use.
+Reduced precision can also increase reasoning length even on successful generations \cite{r82}. A 20\%
+reduction in time per token is exactly offset by 25\% more tokens in a decode-only model with constant
+marginal time. Actual profiling should measure prefill, decode, queueing and retries on identical
+requests.
+
+Quantization and editing need not commute. With nearest-integer rounding, for instance, a value $0.49$ and
+an additive change $0.02$ give a rounded result of one when combined first, but rounding the original
+value first and rounding again after the change yields zero. Real pipelines also recompute features and
+scales. In the Llama~3 8B study of Kolbeinsson et al.\ \cite[Tables~16--17]{r83}, the authors averaged ten
+batches of 50 zsRE edits. Editing with MEMIT followed by 25\% Wanda pruning gave edit F1 of 0.70, versus
+0.95 when compression preceded the edit and the format was restored. Here F1 averages the token-set overlap
+$2|G\cap T|/(|G|+|T|)$ of generated and target token sets $G,T$, scoring empty overlap as zero
+\cite[Appendix~C.1.1]{r83}. Token order is ignored. A score of 0.95 need not imply 95\% exact answers. Rephrase F1 moved from 0.69 to 0.90 even though both orders had the same reported WikiText
+perplexity of 5.87 and MMLU of 0.59. Three-bit GPTQ favored editing first, 0.35 versus 0.12, while
+three-bit AWQ favored compression first, 0.83 versus 0.92. Here compression first includes recompression
+after the edit, so the comparison also includes one extra compression pass. Neither broad performance nor
+the ordering preferred by a different compressor settles the question for a new checkpoint.
+
+To compare serving policies, define one attempt as a complete request under a fixed policy, including any
+tool calls, internal retries and verification charged to that request. Let $C_i\geq0$ be its cost and
+$Y_i\in\{0,1\}$ indicate acceptance for policy $i$ under a common rubric. Write $c_i=\E C_i<\infty$ and
+$p_i=\E Y_i>0$ on the intended workload. Then $u_i=c_i/p_i$ is the aggregate variable cost per accepted
+answer. Indeed, for independent identically distributed requests, the strong law applied separately to the
+two sums gives $\sum_{j=1}^n C_{ij}/\sum_{j=1}^n Y_{ij}\to u_i$ almost surely. Dependence between cost and
+success on a given request is allowed. There is also an exact finite-volume interpretation. Stop an
+unlimited stream of fresh independent requests at the $N$th acceptance, at index $T$. The waiting
+times have geometric tails $(1-p_i)^k$ after $k$ attempts, so $\E T=N/p_i$. For each $j$, the event
+$T\geq j$ depends only on earlier requests and is independent of $C_{ij}$. By nonnegativity we can
+sum expectations to get $\E\sum_{j=1}^T C_{ij}=\sum_{j\geq1} c_i\Pr(T\geq j)=c_i\E T=Nu_i$.
+The quantity $u_i$ is a yield measure. In particular it need not equal
+$\E[C_i\mid Y_i=1]$, which drops the cost of failures. Nor is it the expected price of resolving every
+distinct question. If the policy repeatedly fails on the same hard items, the latter objective requires
+explicit fallback costs and coverage constraints.
+
+\begin{proposition}[Break-even conditions]\label{prop:cost}
+Let $F$ be the fixed cost of the edited policy minus that of the baseline. For a planned volume $N>0$ of
+accepted answers, $F+Nu_1\leq Nu_0$ exactly when $N(u_0-u_1)\geq F$. If $u_1<u_0$, the smallest positive
+integer volume satisfying this inequality is $\max\{1,\lceil F/(u_0-u_1)\rceil\}$. If $u_1=u_0$, it holds
+precisely for $F\leq0$. If $u_1>u_0$, it requires $F<0$ and holds only up to $N=-F/(u_1-u_0)$. In the
+special case $c_i=b(H+L_i)$, let $b>0$ denote a common charge per generated token, $H\geq0$ the shared
+overhead per attempt in token equivalents and $L_i$ the mean charged length. For $p_1<p_0$ the edit saves
+variable cost precisely when $H<H_*=(p_1 L_0-p_0 L_1)/(p_0-p_1)$.
+\end{proposition}
+\begin{proof}
+Subtract the two total costs. For the length model, multiply $u_1<u_0$ by $p_0p_1/b$ and collect terms to
+obtain $(p_0-p_1)H<p_1L_0-p_0L_1$. The denominator of $H_*$ is positive by hypothesis. A
+nonpositive threshold permits no nonnegative overhead with a strict saving.
+\end{proof}
+
+\begin{table}[tbp]
+\caption{Length and success under two distinct editing protocols. Arrows run from base to edit. The last
+two columns are calculated here. $L/p$ treats the reported mean length as a per-attempt charge and
+benchmark correctness as acceptance. $H_*$ is the break-even overhead in Proposition~\ref{prop:cost}.}\label{tab:cost}
+\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Setting & Accuracy (\%) & Length $L$ & $L/p$ & $H_*$\\
+\midrule
+\multicolumn{5}{@{}l}{\emph{Qwen3-4B Thinking and Instruct interpolation on AIME 2025 \cite[Table~2]{r66}}}\\
+80\% Thinking & $80.4\to80.5$ & $22\,813\to17\,574$ & $28\,374\to21\,831$ & ---\\
+60\% Thinking & $80.4\to71.0$ & $22\,813\to12\,681$ & $28\,374\to17\,861$ & $63\,848$\\
+\midrule
+\multicolumn{5}{@{}l}{\emph{Steer2Edit on Qwen3-4B-Thinking, one short-output configuration \cite[Table~10]{r44}}}\\
+GSM8K & $93.8\to90.4$ & $1\,473\to1\,001$ & $1\,570\to1\,107$ & $11\,549$\\
+MATH-500 & $97.7\to89.7$ & $6\,675\to4\,045$ & $6\,832\to4\,509$ & $25\,444$\\
+GPQA & $66.3\to42.4$ & $8\,805\to5\,182$ & $13\,281\to12\,222$ & $1\,245$\\
+CodeMMLU & $93.5\to86.6$ & $4\,324\to3\,322$ & $4\,625\to3\,836$ & $9\,254$\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Table~\ref{tab:cost} applies the formula to published rounded point estimates. Wu et al.\ \cite{r66} used
+matching Qwen3-4B-Thinking-2507 and Instruct-2507 checkpoints. The 80/20 blend cut average output length
+by 23.0\% on AIME 2025. The score is mean correctness over 64 samples per item, not the probability of at
+least one success. The apparent 0.1-point increase (80.42 to 80.47 at the higher precision in their
+Table~3) gives no convincing evidence of superiority or statistical equivalence by itself. A more
+aggressive blend has a lower variable cost per correct answer in this simplified model but loses 9.4
+accuracy points. If an application requires at least 80\% accuracy, this blend fails that requirement
+regardless of volume. A separate spectral donor method reports 27.4\% less inference-token overhead with a
+one-point average accuracy gain across 28 heterogeneous settings \cite{r67}. The latter average includes
+multiple modalities and cannot be substituted into the AIME comparison.
+
+In the GPQA row of Table~\ref{tab:cost}, reasoning length falls by 41.1\%, yet the reduction in $L/p$ is
+only 8.0\%. At $H=2000$ the edited policy would cost about 3.9\% \emph{more} per correct answer, since
+$(7182/0.424)/(10805/0.663)\simeq1.039$. This is a sensitivity calculation. If lengths are rounded to the
+nearest token and percentages to the nearest tenth, $H_*$ lies between 1,208 and 1,283. Indeed
+$p_1(L_0-L_1)/(p_0-p_1)-L_1$ increases with $L_0,p_1$ and decreases with $L_1,p_0$ here. The cost reversal
+survives those rounding intervals. Steer2Edit reports reasoning length, whereas the interpolation study
+reports generated response length. For the former, we charge reported reasoning tokens and assume all
+remaining work costs the same per attempt. If additional answer length, verification, or model-specific
+time per token differs, the general $c_i/p_i$ comparison must be used. The thresholds are approximate, can
+be unstable when $p_0-p_1$ is small, and carry no sampling confidence guarantee. Figure~\ref{fig:overhead}
+shows why a single token-reduction percentage is insufficient even when both rates per token are
+identical.
+
+\begin{figure}[tbp]
+\centering
+% At H=0 and H=3000 the end points are (L+H)/(1000 p).
+\begin{tikzpicture}[x=0.0031cm,y=0.52cm,font=\footnotesize]
+  \foreach \y in {12,14,16,18,20} {
+    \draw[black!14] (0,\y)--(3000,\y);
+    \node[left] at (0,\y){\y};
+  }
+  \draw[black!65] (0,11.5)--(0,20.1) (0,11.5)--(3000,11.5);
+  \foreach \x in {0,500,1000,1500,2000,2500,3000} {
+    \draw (\x,11.5)--(\x,11.36);
+    \node[below] at (\x,11.36){\x};
+  }
+  \draw[black!55,densely dotted] (1245.41,11.5)--(1245.41,15.159);
+  \draw[link,line width=1.15pt] (0,{8.805/.663})--(3000,{11.805/.663});
+  \draw[contrast,line width=1.15pt,dashed] (0,{5.182/.424})--(3000,{8.182/.424});
+  \fill[black] (1245.41,15.159) circle (1.7pt);
+  \node[above left] at (1245.41,15.23){$H_*\simeq1245$};
+  \node[right,text=link] at (3000,{11.805/.663}){Base};
+  \node[right,text=contrast] at (3000,{8.182/.424}){Edit};
+  \node[below] at (1500,10.68){Shared overhead per attempt (token equivalents)};
+  \node[rotate=90] at (-305,15.8){Cost per correct answer (thousands)};
+\end{tikzpicture}
+\caption{GPQA sensitivity under the assumptions of Table~\ref{tab:cost}. The vertical axis is in thousands
+of token equivalents per correct answer. The lower success rate makes the edited line
+steeper.}\label{fig:overhead}
+\end{figure}
+
+A second decision concerns who bears the cost of acquiring a capability. M2A \cite[Tables~1 and 10]{r65}
+estimates directions important to an existing Qwen3-based software agent from 100 calibration samples and
+reduces interference from a mathematical reasoning donor. On SWE-bench Verified with OpenHands, the
+resolution rate increased from 44.0\% to 51.2\%, while mean reasoning tokens per step rose from 253.3 to
+327.4 and mean steps from 175.3 to 178.0. Task arithmetic achieved 47.6\%, TIES 39.0\% and DARE 22.0\% in
+that comparison. Appendix~B.1 specifies 100 interaction steps drawn from 300 trajectories, while
+Appendix~B.3 calls the units trajectories. The 51.2\% result is the best of four reported sizes on this
+benchmark. The ambiguity matters for reproduction. Calibration plus merging used approximately
+$8\cdot2=16$ H200 GPU-hours, against $32\cdot48=1536$ for multitask supervised training. The apparent
+factor of 96 is a marginal construction comparison. Training the initial agent alone took about
+$32\cdot30=960$ GPU-hours, and the mathematical donor had a separate acquisition cost. No separate cost of
+generating the 300 trajectories is identified in that table. For serving, the product of mean steps and
+mean tokens per step need not equal the mean request total. Per-issue logs with tool calls, reread context
+and retries are needed.
+
+Ding et al.\ \cite[Tables~5, 6 and 8]{r6} compared agent-written edits with group relative policy
+optimization (GRPO), a reinforcement-learning method, over four tasks. The three small Qwen recipients in
+Table~\ref{tab:agentcost} used fewer target GPU-hours with the editing agent, yet only one of the three
+comparisons favored editing after the agent's inference cost was added. These costs are the authors'
+list-price equivalents, with over 99\% of editor input tokens cached in aggregate and a target-device
+price of \$2.69 per RTX PRO 6000 hour. The Qwen3 and Qwen3.5 runs here used non-thinking mode, unlike
+Table~\ref{tab:loop}. Across the full five-model, four-task design, on questions whose original answer was
+parseable, the authors' paired exact McNemar tests at nominal $p<0.05$ found one gain and
+four losses for editing and twelve gains and two losses for GRPO. Each test compares one method to its
+own base. As a sensitivity check, dividing $0.05$ by the 40 tests gives a Bonferroni threshold of
+$0.00125$. The printed $p$-values then leave one gain for editing (Gemma-3-270M on BoolQ) and nine
+for GRPO. A difference in counts of significant gains is not a paired test between methods. Constrained decoding captured much of the formatting benefit. Five of the twelve small-Qwen sessions
+returned no weight change. Three of these were on the sole cheaper recipient, Qwen3.5. The totals cover
+separate sessions for each task. They do not price a single checkpoint solving four tasks.
+
+The price advantage is also cache-sensitive. For Qwen3.5 the session rows sum to 116.77 million input
+tokens and 0.488 million output tokens. With cache fraction $f$, the stated list prices give
+$2.69\cdot8.09+(10-9f)116.77+50\cdot0.488$ dollars, against $2.69\cdot87.67$ for GRPO
+\cite[Tables~4--6]{r6}. At fixed token counts this requires $f>0.9306$ approximately for editing to cost
+less. At $f=0.90$ the estimate is about \$268 versus \$236, with no adjustment for different success
+rates. This separates the effects of billing and computation from the quality of the chosen edit.
+
+\begin{table}[htbp]
+\caption{Four-benchmark totals from \cite{r6}. GPU-hours cover the target computation. Tokens are millions
+of editor inputs plus outputs, with reasoning included once in output. Dollar values are estimated total
+construction costs under the study's pricing assumptions.}\label{tab:agentcost}
+\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Target & Edit GPU-h & GRPO GPU-h & Tokens & Edit USD & GRPO USD\\
+\midrule
+Qwen2.5-0.5B & 4.30 & 26.16 & 78.4 & 111 & 70\\
+Qwen3-0.6B & 11.79 & 40.58 & 152.2 & 217 & 109\\
+Qwen3.5-0.8B & 8.09 & 87.67 & 117.3 & 171 & 236\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\section{Evaluation and conclusions}\label{sec:close}
+
+A defensible experiment starts by defining the unit of success before choosing a layer or seeing an edited
+output. For a changing fact this could be a case comprising a subject, effective date, relation,
+independently written questions and the logically implied answers. For a coding agent it could be a
+previously unseen repository issue with acceptance determined by a fixed test suite. For compression it
+should be a complete request with a quality requirement and a latency budget. Partition by entity, task
+generator, repository or document before generating paraphrases. Use one split for calibration, one for
+selecting a patch and a final split inaccessible to the editor. If a judge supplies acceptance labels, fix
+its rubric and model version, blind it to candidate identity, and estimate disagreement with human
+adjudication on a stratified sample. Store the base revision, tokenizer, template, inference software,
+precision, hardware, seed schedule and stop rules with the patch. A later template or tokenizer change
+produces a new test condition.
+
+The appropriate controls depend on the claimed mechanism. A repetition repair should compete with tuned
+termination, a forced final answer, a change of thinking mode and a sampling or voting policy matched for
+tokens and latency. It should preserve exact copying. An alleged new computation should be tested on
+held-out lengths, alternative syntax, fresh compositions and ordinary language without benchmark markers.
+Compare automatic invocation with a condition in which the operation is requested explicitly, ablate the
+added circuit, and price an external function that performs the same operation. For a merge, include each
+donor, an unweighted mean and a router that can choose between the donors. For factual maintenance,
+compare retrieval from the same source, direct edits and a context-only version of the update. For an
+agent-written patch include a simple analytic solver, an equally budgeted random or heuristic search and
+the option to make no change. Record the failure rate over complete editing runs, including timeouts and
+rejected candidates. Across these designs, an ablation of the proposed mechanism is more informative than
+a comparison only with the weakest default configuration.
+
+For a fixed candidate and paired requests, let $Y_{ij}$ be acceptance of system $i$ on case $j$. The
+estimate $n^{-1}\sum_j(Y_{1j}-Y_{0j})$ retains pairing. Report gains and losses separately, since ten
+corrected cases and ten newly broken cases have zero net effect. For correlated variants, resample entire
+independent cases, keeping all variants, seeds and system outputs together. Recompute cost per acceptance
+from totals in each resample. Report the frequency of zero accepted counts. Treat positive cost with zero
+yield as unbounded and identify undefined comparisons separately. Evaluation of a stochastic editing
+procedure requires independent construction runs as well as independent questions. Report their dispersion
+separately or use a sampling design reflecting both sources of variation. If no candidate meeting a
+predeclared retention threshold emerges, record failure even if the best candidate improves average
+accuracy. A statement that a score difference is statistically insignificant is insufficient to establish
+preservation. For each critical domain choose an acceptable loss $\epsilon$ in advance and require the
+one-sided lower confidence bound for the paired accuracy difference to exceed $-\epsilon$, accounting for
+multiple domains if claiming simultaneous coverage.
+
+Rare failures require an explicit sample-size argument. With zero observed failures on $n$ independent,
+representative controls of common failure probability $p$, the exact one-sided $1-\alpha$ binomial upper
+limit is $1-\alpha^{1/n}$, by solving $(1-p)^n=\alpha$. For $n=300$ and $\alpha=0.05$ the limit is about
+$0.994\%$. Certifying an upper limit no greater than $0.1\%$ with the same confidence and zero failures
+requires at least $\lceil\log(0.05)/\log(0.999)\rceil=2995$ controls. Rewordings of the same question do
+not ordinarily provide that many independent trials. Nor does an average bound on routine traffic protect
+a rare subpopulation omitted from sampling. For a sequence of edits, include the oldest cases, repeated
+subjects, order permutations, contradicted records and negative controls near the target in activation
+space. Report the retention curve by age of the edit, not just its mean.
+
+Evaluate the exact artifact that will run. Compare the original model, edit only,
+compression only, edit followed by compression and compression followed by editing with any necessary
+repacking. Load each from disk in a clean process and run paired workloads at the intended concurrency,
+context length and numeric format. Separate prompt-processing time, output-token time, end-to-end latency
+quantiles, peak resident memory, throughput, energy when measured, and cost per accepted answer. Compare
+multiple output budgets. For prompt replacement, account for prefix-cache hits. For agent systems, include
+failed calls and verification. Set the fixed cost in Proposition~\ref{prop:cost} to the difference between
+complete construction and validation budgets, including failed searches and future rebuilds over the
+comparison horizon. If a model is shared across applications, state how that cost is allocated. A smaller
+artifact can justify deployment by fitting on available hardware even if its median latency scarcely
+changes.
+
+The unit of service can reverse a deployment decision. Consider two equally frequent questions and
+unit-cost attempts, independent on repetition. A policy with success probabilities $1$ and $0.1$ costs
+$1/0.55\simeq1.82$ per acceptance on fresh requests. A policy scoring $0.5$ on each costs $2$. If every
+question must be resolved and successes can be recognized, retrying a question with probability of success
+$p>0$ has expected cost $\sum_{j\geq0}(1-p)^j=1/p$. The first policy now costs $(1+10)/2=5.5$ on average
+and the second still costs $2$.
+
+Check the provenance of the patch. Studies have found changes to recommendations even when the
+highest-scoring option was correctly identified \cite{r57} and shown that a second conditional behavior
+can coexist with an effective repair on the same coordinates \cite{r58}. The latter construction used
+additional optimization. It shows why a coordinate count alone cannot establish trust. It gives no
+evidence that the earlier public repair contained that behavior. Preserve a trusted base, inspect the
+transformation, verify tensor differences and test unrelated behaviors under plausible deployment
+conditions. Since finite tests cannot exclude every hidden dependency, retain a way to restore the
+original model and investigate regressions.
+
+A test of Section~\ref{sec:program} on pretrained models should first verify the embedding tie, every
+path out of the residual stream, the final gain and the exported scales. Measure $g_i$ on target and
+control prefixes. Record the fractions of requests rejected for zero response, inconsistent cycles,
+insufficient range and integer rounding, adding constraints in that order. Compare a free vocabulary
+bias, the tied write, the equivalent untied readout change and a higher-rank repair. Replay both rank-one
+variants after serialization to detect departures from their predicted equivalence. Evaluate unseen
+paraphrases and independent questions that require the same fact, report success both on feasible requests
+and on all requests, and charge rejected candidates. Repeat Figure~\ref{fig:budget} with measured
+inference and graph costs, accounting for prefix caching.
+
+A local guarantee can rule out a requested change before search. In the tied construction, it can also
+certify entire greedy responses, including some never shown to the editor. The advantage of preserving more rows largely disappears on three broader reference patterns.
+Exact control also depends on the normalization architecture, and even the ranking of query policies
+depends on how prefix evaluations are charged. Satisfying selected strings
+does not establish a new reasoning skill, and fewer labels need not make editing cheaper. Whether the
+available scalar response is sufficiently large and varied in pretrained models remains open.
+
+\clearpage
+\begin{thebibliography}{999}
+\setlength{\itemsep}{3.7pt plus .2pt minus .3pt}
+\bibitem{r1}
+R. Takehi, J. Teoh, A. Zhang, and O. Khattab,
+\href{https://rikiyat.github.io/blog/weight-space-programming/}{\emph{Sparks of Weight-Space Programming: LLMs can natively read \& write neural network weights}},
+Blog post, 2 November 2026.
+
+\bibitem{r2}
+X. Yang, Y. Wang, and H. Bai,
+\href{https://arxiv.org/abs/2611.38097}{\emph{Steering Out of the Loop: Does Weight-Space Programming Add Reasoning Ability?}}
+arXiv:2611.38097 (2026).
+
+\bibitem{r4}
+S. Hong and T. Jang,
+\href{https://arxiv.org/abs/2612.19633}{\emph{Beyond Loop Escape: Recurrent Horizon Truncation and the Limits of Feature Hijacking in LLM Weight-Space Editing}},
+arXiv:2612.19633 (2026).
+
+\bibitem{r19}
+S. Rivadeneira Quintero, M. Hardy, and B. W. Domingue,
+\href{https://arxiv.org/abs/2611.28483v2}{\emph{Don't Train It, Write It: An AI Agent Writes New Capabilities into Language Model Weights}},
+arXiv:2611.28483v2 (2026).
+
+\bibitem{r20}
+T. Sah,
+\href{https://arxiv.org/abs/2611.26450}{\emph{A CPU Inside an LLM: Zero-Gradient Compilation of Exact Circuits into Pretrained Weights}},
+arXiv:2611.26450 (2026).
+
+\bibitem{r8}
+P. Moreira and L. Lumburovska,
+\href{https://arxiv.org/abs/2611.36676}{\emph{How Much Weight Can Your LLM Bench? Benchmarking Weight-Space Programming on Open Language Models}},
+arXiv:2611.36676 (2026).
+
+\bibitem{r87}
+A. Marasini, B. Khadka, and N. Rahimi,
+\href{https://arxiv.org/abs/2611.18553}{\emph{WeightBench: Evaluating Language Models as Weight-Space Programmers}},
+arXiv:2611.18553 (2026).
+
+\bibitem{r84}
+L. K. Muller et al.,
+\href{https://proceedings.mlr.press/v306/muller26a.html}{\emph{SINQ: Sinkhorn-Normalized Quantization for Calibration-Free Low-Precision LLM Weights}},
+ICML (2026), PMLR 306, 91180--91199.
+
+\bibitem{r85}
+D. Saikumar and B. Varghese,
+\href{https://arxiv.org/abs/2512.20636v3}{\emph{GatePrune: Data-free Pruning of Self-attention Layers via Query-Key Coupling}},
+arXiv:2512.20636v3 (2026).
+
+\bibitem{r24}
+H. Mazzawi et al.,
+\href{https://arxiv.org/abs/2510.08734v3}{\emph{Transmuting prompts into weights}},
+arXiv:2510.08734v3 (2026).
+
+\bibitem{r27}
+S. Katz et al.,
+\href{https://aclanthology.org/2024.emnlp-main.142/}{\emph{Backward Lens: Projecting Language Model Gradients into the Vocabulary Space}},
+EMNLP (2024).
+
+\bibitem{r71}
+E. Frantar et al.,
+\href{https://arxiv.org/abs/2210.17323v2}{\emph{GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers}},
+arXiv:2210.17323v2 (2023), published as OPTQ at ICLR (2023).
+
+\bibitem{r5}
+H. Salloum and A. Ali,
+\href{https://arxiv.org/abs/2611.14210}{\emph{Tree-Ising: Repairing Language Models with Bit-Level Ising Edits}},
+arXiv:2611.14210 (2026).
+
+\bibitem{r7}
+C. Liu et al.,
+\href{https://arxiv.org/abs/2612.06726}{\emph{AWE-bench: Evaluating How Reliably LLM Agents Edit Language Model Weights}},
+arXiv:2612.06726 (2026).
+
+\bibitem{r48}
+P. Sharma, J. T. Ash, and D. Misra,
+\href{https://proceedings.iclr.cc/paper_files/paper/2024/hash/4c2092ec0b1370cce3fb5965ab255fae-Abstract-Conference.html}{\emph{The Truth is in There: Improving Reasoning in Language Models with Layer-Selective Rank Reduction}},
+ICLR (2024).
+
+\bibitem{r28}
+K. Meng et al.,
+\href{https://proceedings.neurips.cc/paper_files/paper/2022/hash/6f1d43d5a82a37e89b0665b33bf3a182-Abstract-Conference.html}{\emph{Locating and Editing Factual Associations in GPT}},
+NeurIPS (2022).
+
+\bibitem{r29}
+K. Meng et al.,
+\href{https://arxiv.org/abs/2210.07229}{\emph{Mass-Editing Memory in a Transformer}},
+ICLR (2023).
+
+\bibitem{r47}
+Q. Lin, X. Xie, and H. Yan,
+\href{https://arxiv.org/abs/2612.04220}{\emph{StratEdit: Curing Overthinking via 0.3\% Weight Edits Without RL}},
+arXiv:2612.04220 (2026).
+
+\bibitem{r59}
+G. Ilharco et al.,
+\href{https://openreview.net/forum?id=6t0Kwf8-jrj}{\emph{Editing Models with Task Arithmetic}},
+ICLR (2023).
+
+\bibitem{r64}
+L. Bandarkar et al.,
+\href{https://proceedings.iclr.cc/paper_files/paper/2025/hash/7f9a44cb707ede42a659ad85d940dd55-Abstract-Conference.html}{\emph{Layer Swapping for Zero-Shot Cross-Lingual Transfer in Large Language Models}},
+ICLR (2025).
+
+\bibitem{r66}
+T. Wu et al.,
+\href{https://aclanthology.org/2026.acl-long.389/}{\emph{Revisiting Model Interpolation for Efficient Reasoning}},
+ACL (2026), 8624--8638.
+
+\bibitem{r68}
+C. Goddard and F. Fernandes Neto,
+\href{https://arxiv.org/abs/2506.06607}{\emph{Training-Free Tokenizer Transplantation via Orthogonal Matching Pursuit}},
+arXiv:2506.06607 (2025).
+
+\bibitem{r77}
+S. Ashkboos et al.,
+\href{https://proceedings.iclr.cc/paper_files/paper/2024/hash/316648eb8b4ffb6010f531b07848c300-Abstract-Conference.html}{\emph{SliceGPT: Compress Large Language Models by Deleting Rows and Columns}},
+ICLR (2024).
+
+\bibitem{r30}
+A. Gupta, D. Sajnani, and G. Anumanchipalli,
+\href{https://aclanthology.org/2024.findings-emnlp.903/}{\emph{A Unified Framework for Model Editing}},
+Findings of EMNLP (2024).
+
+\bibitem{r31}
+J. Fang et al.,
+\href{https://proceedings.iclr.cc/paper_files/paper/2025/hash/29c8c615b3187ee995029284702d3f43-Abstract-Conference.html}{\emph{AlphaEdit: Null-Space Constrained Knowledge Editing for Language Models}},
+ICLR (2025).
+
+\bibitem{r32}
+Ananth K S and A. Hariharan,
+\href{https://arxiv.org/abs/2606.26783}{\emph{Reproducibility Study of ``AlphaEdit: Null-Space Constrained Knowledge Editing for Language Models''}},
+arXiv:2606.26783 (2026).
+
+\bibitem{r93}
+H.-L. Hsu et al.,
+\href{https://arxiv.org/abs/2610.05190}{\emph{FORGE: Verification-Gated Behavioral Repair for Generative Language Models}},
+arXiv:2610.05190 (2026).
+
+\bibitem{r94}
+J. Qiu et al.,
+\href{https://arxiv.org/abs/2611.20562}{\emph{One-Shot Calibration via Model Editing}},
+arXiv:2611.20562 (2026).
+
+\bibitem{r95}
+X. Song et al.,
+\href{https://arxiv.org/abs/2306.13793}{\emph{QNNRepair: Quantized Neural Network Repair}},
+arXiv:2306.13793 (2023).
+
+\bibitem{r96}
+M. Nagel et al.,
+\href{https://proceedings.mlr.press/v119/nagel20a.html}{\emph{Up or Down? Adaptive Rounding for Post-Training Quantization}},
+ICML (2020), PMLR 119, 7197--7206.
+
+\bibitem{r97}
+Z. Jiang et al.,
+\href{https://arxiv.org/abs/2305.14858}{\emph{Pre-RMSNorm and Pre-CRMSNorm Transformers: Equivalent and Efficient Pre-LN Transformers}},
+NeurIPS (2023).
+
+\bibitem{r98}
+G. Kobayashi et al.,
+\href{https://aclanthology.org/2023.findings-acl.276/}{\emph{Transformer Language Models Handle Word Frequency in Prediction Head}},
+Findings of ACL (2023).
+
+\bibitem{r99}
+T. H. Cormen et al.,
+\href{https://mitpress.mit.edu/9780262033848/introduction-to-algorithms/}{\emph{Introduction to Algorithms}},
+3rd ed., MIT Press (2009), Chapters 24--26.
+
+\bibitem{r100}
+Q. F. Stout,
+\href{https://arxiv.org/abs/2106.00279}{\emph{$L_0$ Isotonic Regression With Secondary Objectives}},
+arXiv:2106.00279v2 (2022).
+
+\bibitem{r101}
+D. Chakrabarty et al.,
+\href{https://arxiv.org/abs/1404.0718}{\emph{Property Testing on Product Distributions: Optimal Testers for Bounded Derivative Properties}},
+SODA (2015).
+
+\bibitem{r102}
+R. P. Dilworth,
+\href{https://mathweb.ucsd.edu/~asuk/dilworth.pdf}{\emph{A Decomposition Theorem for Partially Ordered Sets}},
+Annals of Mathematics 51 (1950), 161--166.
+
+\bibitem{r103}
+S. N. Cohen and E. Fausti,
+\href{https://arxiv.org/abs/2309.02413}{\emph{Hyperbolic contractivity and the Hilbert metric on probability measures}},
+arXiv:2309.02413v2 (2024).
+
+\bibitem{r104}
+D. Cohn, L. Atlas, and R. Ladner,
+\href{https://doi.org/10.1023/A:1022673506211}{\emph{Improving Generalization with Active Learning}},
+Machine Learning 15 (1994), 201--221.
+
+\bibitem{r105}
+B. Aspvall, M. F. Plass, and R. E. Tarjan,
+\href{https://www.sciencedirect.com/science/article/abs/pii/0020019079900024}{\emph{A linear-time algorithm for testing the truth of certain quantified Boolean formulas}},
+Information Processing Letters 8 (1979), 121--123.
+
+\bibitem{r106}
+J. Petke and P. Jeavons,
+\href{https://www.cs.ox.ac.uk/files/4014/maxclosed_orderencoding_v16_TR.pdf}{\emph{The Order Encoding: From Tractable CSP to Tractable SAT}},
+Oxford University, CS-RR-11-04 (2011).
+
+\bibitem{r107}
+J.-C. Picard,
+\href{https://doi.org/10.1287/mnsc.22.11.1268}{\emph{Maximal Closure of a Graph and Applications to Combinatorial Problems}},
+Management Science 22 (1976), 1268--1272.
+
+\bibitem{r108}
+D. S. Hochbaum,
+\href{https://doi.org/10.1002/net.21983}{\emph{Applications and efficient algorithms for integer programming problems on monotone constraints}},
+Networks 77 (2021), 21--49.
+
+\bibitem{r109}
+M. R. Garey, D. S. Johnson, and L. Stockmeyer,
+\href{https://www.sciencedirect.com/science/article/pii/0304397576900591}{\emph{Some simplified NP-complete graph problems}},
+Theoretical Computer Science 1 (1976), 237--267.
+
+\bibitem{r89}
+D. Dai et al.,
+\href{https://aclanthology.org/2022.acl-long.581/}{\emph{Knowledge Neurons in Pretrained Transformers}},
+ACL (2022), 8493--8502.
+
+\bibitem{r35}
+P. Hase et al.,
+\href{https://proceedings.neurips.cc/paper_files/paper/2023/hash/3927bbdcf0e8d1fa8aa23c26f358a281-Abstract-Conference.html}{\emph{Does Localization Inform Editing? Surprising Differences in Causality-Based Localization vs. Knowledge Editing in Language Models}},
+NeurIPS (2023).
+
+\bibitem{r90}
+E. Mitchell et al.,
+\href{https://arxiv.org/abs/2110.11309}{\emph{Fast Model Editing at Scale}},
+ICLR (2022).
+
+\bibitem{r42}
+Z. Lu et al.,
+\href{https://proceedings.iclr.cc/paper_files/paper/2026/hash/2b35d186908df6fa14a51ba1cae9dc4e-Abstract-Conference.html}{\emph{MobiEdit: Resource-efficient Knowledge Editing for Personalized On-device LLMs}},
+ICLR (2026).
+
+\bibitem{r91}
+Z. Zhong et al.,
+\href{https://arxiv.org/abs/2305.14795}{\emph{MQuAKE: Assessing Knowledge Editing in Language Models via Multi-Hop Questions}},
+revised arXiv:2305.14795v3 (2024).
+
+\bibitem{r36}
+Z. Zhong et al.,
+\href{https://aclanthology.org/2023.emnlp-main.971/}{\emph{MQuAKE: Assessing Knowledge Editing in Language Models via Multi-Hop Questions}},
+EMNLP (2023).
+
+\bibitem{r92}
+Z. Zhong et al.,
+\href{https://github.com/princeton-nlp/MQuAKE}{\emph{MQuAKE data and evaluation code}},
+Princeton NLP repository, September 2024 update.
+
+\bibitem{r33}
+X. Wang et al.,
+\href{https://ijcai.org/proceedings/2026/0265.pdf}{\emph{Beyond Hard Writes and Rigid Preservation: Soft Recursive Least-Squares for Lifelong LLM Editing}},
+IJCAI (2026).
+
+\bibitem{r34}
+M. Liu et al.,
+\href{https://arxiv.org/abs/2602.02543v3}{\emph{Norm Anchors Make Model Edits Last}},
+NeurIPS (2026).
+
+\bibitem{r38}
+X. Yin et al.,
+\href{https://ojs.aaai.org/index.php/AAAI/article/view/29912}{\emph{History Matters: Temporal Knowledge Editing in Large Language Model}},
+AAAI (2024).
+
+\bibitem{r37}
+L. Thede et al.,
+\href{https://proceedings.mlr.press/v267/thede25a.html}{\emph{WikiBigEdit: Understanding the Limits of Lifelong Knowledge Editing in LLMs}},
+ICML (2025).
+
+\bibitem{r39}
+N. Durrani, B. Mousi, and F. Dalvi,
+\href{https://aclanthology.org/2025.emnlp-main.803/}{\emph{Editing Across Languages: A Survey of Multilingual Knowledge Editing}},
+EMNLP (2025).
+
+\bibitem{r40}
+D. Simon and R. Ewetz,
+\href{https://aclanthology.org/2026.findings-emnlp.43/}{\emph{Beyond Single Edits: Rethinking Knowledge Editing Evaluation with Multi-Edit Entities and Undirected Probing}},
+Findings of EMNLP (2026).
+
+\bibitem{r41}
+H. Jiang et al.,
+\href{https://proceedings.mlr.press/v267/jiang25b.html}{\emph{AnyEdit: Edit Any Knowledge Encoded in Language Models}},
+ICML (2025).
+
+\bibitem{r43}
+G. J. Perin et al.,
+\href{https://arxiv.org/abs/2609.09054}{\emph{Training-Free Task Vectors for LLM Behavioral Control}},
+arXiv:2609.09054 (2026).
+
+\bibitem{r44}
+C.-E. Sun et al.,
+\href{https://arxiv.org/abs/2602.09870v4}{\emph{Steer2Edit: From Activation Steering to Component-Level Editing}},
+NeurIPS (2026).
+
+\bibitem{r45}
+Z. Fu et al.,
+\href{https://arxiv.org/abs/2611.10974}{\emph{SWEET: Mitigating Spurious Feature Reliance in LLM Reasoning via Weight Editing}},
+arXiv:2611.10974 (2026).
+
+\bibitem{r46}
+C.-E. Sun, G. Yan, and T.-W. Weng,
+\href{https://aclanthology.org/2025.emnlp-main.861/}{\emph{ThinkEdit: Interpretable Weight Editing to Mitigate Overly Short Thinking in Reasoning Models}},
+EMNLP (2025), 17001--17025.
+
+\bibitem{r88}
+N. Belrose et al.,
+\href{https://proceedings.neurips.cc/paper_files/paper/2023/hash/d066d21c619d0a78c5b557fa3291a8f4-Abstract-Conference.html}{\emph{LEACE: Perfect linear concept erasure in closed form}},
+NeurIPS (2023).
+
+\bibitem{r50}
+A. Arditi et al.,
+\href{https://proceedings.neurips.cc/paper_files/paper/2024/hash/f545448535dfde4f9786555403ab7c49-Abstract-Conference.html}{\emph{Refusal in Language Models Is Mediated by a Single Direction}},
+NeurIPS (2024).
+
+\bibitem{r51}
+T. Wollschl\"ager et al.,
+\href{https://proceedings.mlr.press/v267/wollschlager25a.html}{\emph{The Geometry of Refusal in Large Language Models: Concept Cones and Representational Independence}},
+ICML (2025), 66945--66970.
+
+\bibitem{r49}
+A. Ebrahimpour-Boroojeny et al.,
+\href{https://arxiv.org/abs/2610.21189}{\emph{Resisting Harmful Instructions through Training-Free Weight Editing}},
+arXiv:2610.21189 (2026).
+
+\bibitem{r52}
+J. Liang, Z. Wang, and H. Wang,
+\href{https://proceedings.mlr.press/v306/liang26x.html}{\emph{Multilingual Safety Alignment Via Sparse Weight Editing}},
+ICML (2026), 73593--73610.
+
+\bibitem{r53}
+P. Batorski, P. Spurek, and P. Swoboda,
+\href{https://arxiv.org/abs/2608.05783}{\emph{GROM: Gradient-Free Rapid One-Shot Machine Unlearning}},
+arXiv:2608.05783 (2026).
+
+\bibitem{r54}
+Z. Zhang et al.,
+\href{https://proceedings.iclr.cc/paper_files/paper/2025/hash/ba79fb5c4fe70050752f20c90c5f07ca-Abstract-Conference.html}{\emph{Catastrophic Failure of LLM Unlearning via Quantization}},
+ICLR (2025).
+
+\bibitem{r55}
+V. Patil, P. Hase, and M. Bansal,
+\href{https://proceedings.iclr.cc/paper_files/paper/2024/hash/c652e5f62fd1f5acbbf0d6413a1113e7-Abstract-Conference.html}{\emph{Can Sensitive Information Be Deleted From LLMs? Objectives for Defending Against Extraction Attacks}},
+ICLR (2024).
+
+\bibitem{r56}
+P. Youssef et al.,
+\href{https://proceedings.iclr.cc/paper_files/paper/2026/hash/28bfea825dc61f7adc9f1e2eaf5bdd2b-Abstract-Conference.html}{\emph{Tracing and Reversing Edits in LLMs}},
+ICLR (2026).
+
+\bibitem{r3}
+S. Kundu,
+\href{https://arxiv.org/abs/2611.20953}{\emph{Same Fix, Different Weights: Replicating Weight-Space Programming with Claude}},
+arXiv:2611.20953 (2026).
+
+\bibitem{r9}
+C. von Csefalvay et al.,
+\href{https://arxiv.org/abs/2611.08647}{\emph{IWIBench: Evaluating Gradient-Free Model Driven Intra-weight Injection}},
+arXiv:2611.08647 (2026).
+
+\bibitem{r11}
+L. Yao,
+\href{https://arxiv.org/abs/2611.34612v4}{\emph{Do We Really Need an LLM for Weight-Space Programming? A Unified Forward-Only Optimization Framework and Its Capability Boundaries}},
+arXiv:2611.34612v4 (2026).
+
+\bibitem{r12}
+G. Ling et al.,
+\href{https://arxiv.org/abs/2611.28833}{\emph{Self-WSP: Can Language Models Improve Themselves Through Weight-Space Programming?}}
+arXiv:2611.28833 (2026).
+
+\bibitem{r14}
+J. Fan et al.,
+\href{https://arxiv.org/abs/2611.21885v3}{\emph{Language Models Can Rewrite Their Own Weights}},
+arXiv:2611.21885v3 (2026).
+
+\bibitem{r15}
+M. Kr\"uger et al.,
+\href{https://arxiv.org/abs/2612.27474}{\emph{Tool Use and Reasoning are Key to Weight Space Programming with Open-Weight LLMs}},
+arXiv:2612.27474 (2026).
+
+\bibitem{r13}
+L. Zhang and Y. Li,
+\href{https://arxiv.org/abs/2611.29513}{\emph{Recursive Self-Editing: LLMs Program Their Own Weight Edits for Self-Improvement}},
+arXiv:2611.29513 (2026).
+
+\bibitem{r10}
+J. Hu et al.,
+\href{https://arxiv.org/abs/2611.09382}{\emph{Exploring Weight-Space Programming: Capabilities, Generalization, and Limitations}},
+arXiv:2611.09382 (2026).
+
+\bibitem{r16}
+D. Lindner et al.,
+\href{https://proceedings.neurips.cc/paper_files/paper/2023/hash/771155abaae744e08576f1f3b4b7ac0d-Abstract-Conference.html}{\emph{Tracr: Compiled Transformers as a Laboratory for Interpretability}},
+Advances in Neural Information Processing Systems 36 (2023).
+
+\bibitem{r17}
+P. Shaw et al.,
+\href{https://openreview.net/forum?id=h751wl9xiR}{\emph{ALTA: Compiler-Based Analysis of Transformers}},
+Transactions on Machine Learning Research (2025).
+
+\bibitem{r18}
+B. Li et al.,
+\href{https://arxiv.org/abs/2611.25476v2}{\emph{WeightCode: Installing New Capabilities into Neural Networks via Weight-Space Programming}},
+arXiv:2611.25476v2 (2026).
+
+\bibitem{r21}
+M. Marosi,
+\href{https://arxiv.org/abs/2612.04520}{\emph{Compiling Deterministic and Continuous Programs into Pretrained Transformer Weights}},
+arXiv:2612.04520 (2026).
+
+\bibitem{r22}
+B. K. Chen et al.,
+\href{https://proceedings.mlr.press/v235/chen24r.html}{\emph{Exact Conversion of In-Context Learning to Model Weights in Linearized-Attention Transformers}},
+ICML, Proceedings of Machine Learning Research 235 (2024), 6833--6846.
+
+\bibitem{r23}
+A. Goldwaser et al.,
+\href{https://proceedings.mlr.press/v306/goldwaser26a.html}{\emph{Equivalence of Context and Parameter Updates in Modern Transformer Blocks}},
+ICML (2026).
+
+\bibitem{r25}
+K. Skianis and A. Likas,
+\href{https://arxiv.org/abs/2611.26841v2}{\emph{Weight-Space Programming Writes In-Context Learning and Matches Fine-Tuning in Language Models}},
+arXiv:2611.26841v2 (2026).
+
+\bibitem{r26}
+W. Zhang et al.,
+\href{https://arxiv.org/abs/2607.02512v2}{\emph{Program-as-Weights: A Programming Paradigm for Fuzzy Functions}},
+NeurIPS (2026).
+
+\bibitem{r60}
+P. Yadav et al.,
+\href{https://proceedings.neurips.cc/paper_files/paper/2023/hash/1644c9af28ab7916874f6fd6228a9bcf-Abstract-Conference.html}{\emph{TIES-Merging: Resolving Interference When Merging Models}},
+NeurIPS (2023).
+
+\bibitem{r61}
+L. Yu et al.,
+\href{https://proceedings.mlr.press/v235/yu24p.html}{\emph{Language Models are Super Mario: Absorbing Abilities from Homologous Models as a Free Lunch}},
+ICML (2024).
+
+\bibitem{r86}
+M. G. A. Hameed et al.,
+\href{https://arxiv.org/abs/2604.01329}{\emph{Model Merging via Data-Free Covariance Estimation}},
+COLM (2026).
+
+\bibitem{r62}
+Y. He et al.,
+\href{https://proceedings.neurips.cc/paper_files/paper/2025/hash/91f7f71cb04699f387dc863da42a1fe3-Abstract-Datasets_and_Benchmarks_Track.html}{\emph{MergeBench: A Benchmark for Merging Domain-Specialized LLMs}},
+NeurIPS, Datasets and Benchmarks (2025).
+
+\bibitem{r63}
+T. Akiba et al.,
+\href{https://www.nature.com/articles/s42256-024-00975-8}{\emph{Evolutionary optimization of model merging recipes}},
+Nature Machine Intelligence 7 (2025), 195--204.
+
+\bibitem{r78}
+J. Tian et al.,
+\href{https://aclanthology.org/2026.findings-eacl.156/}{\emph{FLAT-LLM: Fine-grained Low-rank Activation Space Transformation for Large Language Model Compression}},
+Findings of EACL (2026).
+
+\bibitem{r79}
+X. Yan et al.,
+\href{https://arxiv.org/abs/2505.24357v3}{\emph{ReCalKV: Low-Rank KV Cache Compression via Head Reordering and Offline Calibration}},
+arXiv:2505.24357v3 (2025).
+
+\bibitem{r70}
+Y. Ding et al.,
+\href{https://proceedings.mlr.press/v235/ding24i.html}{\emph{LongRoPE: Extending LLM Context Window Beyond 2 Million Tokens}},
+ICML (2024), PMLR 235, 11091--11104.
+
+\bibitem{r72}
+G. Xiao et al.,
+\href{https://proceedings.mlr.press/v202/xiao23c.html}{\emph{SmoothQuant: Accurate and Efficient Post-Training Quantization for Large Language Models}},
+ICML (2023).
+
+\bibitem{r74}
+S. Ashkboos et al.,
+\href{https://proceedings.neurips.cc/paper_files/paper/2024/hash/b5b939436789f76f08b9d0da5e81af7c-Abstract-Conference.html}{\emph{QuaRot: Outlier-Free 4-Bit Inference in Rotated LLMs}},
+NeurIPS (2024).
+
+\bibitem{r73}
+J. Lin et al.,
+\href{https://proceedings.mlsys.org/paper_files/paper/2024/file/42a452cbafa9dd64e9ba4aa95cc1ef21-Paper-Conference.pdf}{\emph{AWQ: Activation-aware Weight Quantization for On-Device LLM Compression and Acceleration}},
+MLSys (2024).
+
+\bibitem{r80}
+Y. Zhou et al.,
+\href{https://aclanthology.org/2025.findings-emnlp.820/}{\emph{Dropping Experts, Recombining Neurons: Retraining-Free Pruning for Sparse Mixture-of-Experts LLMs}},
+Findings of EMNLP (2025), 15169--15186.
+
+\bibitem{r75}
+E. Frantar and D. Alistarh,
+\href{https://proceedings.mlr.press/v202/frantar23a.html}{\emph{SparseGPT: Massive Language Models Can be Accurately Pruned in One-Shot}},
+ICML (2023), PMLR 202, 10323--10337.
+
+\bibitem{r76}
+M. Sun et al.,
+\href{https://proceedings.iclr.cc/paper_files/paper/2024/hash/14c856c7a41297804de4c4890e846b25-Abstract-Conference.html}{\emph{A Simple and Effective Pruning Approach for Large Language Models}},
+ICLR (2024).
+
+\bibitem{r81}
+K. Wang et al.,
+\href{https://arxiv.org/abs/2510.22228}{\emph{When Fewer Layers Break More Chains: Layer Pruning Harms Test-Time Scaling in LLMs}},
+COLM (2026).
+
+\bibitem{r69}
+J. Mojsiejuk and M. Pietron,
+\href{https://arxiv.org/abs/2612.02900}{\emph{Layer duplication and redundancy in Bielik models on Polish benchmarks: 4.5B, 7B and 11B}},
+arXiv:2612.02900 (2026).
+
+\bibitem{r82}
+X. Lian et al.,
+\href{https://aclanthology.org/2026.emnlp-main.2059/}{\emph{Quantization Inflates Reasoning: Token Inflation as a Hidden Cost of Low-Bit Reasoning Models}},
+EMNLP (2026).
+
+\bibitem{r83}
+A. Kolbeinsson et al.,
+\href{https://proceedings.iclr.cc/paper_files/paper/2025/hash/7f5f9a88c6516469c83d074c6f2976fb-Abstract-Conference.html}{\emph{Composable Interventions for Language Models}},
+ICLR (2025).
+
+\bibitem{r67}
+H. Ma et al.,
+\href{https://arxiv.org/abs/2609.37976v2}{\emph{S$^3$: Spectral Null-Space Swap Makes Reasoning Models Efficient}},
+arXiv:2609.37976v2 (2026).
+
+\bibitem{r65}
+J. Wang et al.,
+\href{https://arxiv.org/abs/2605.09879v2}{\emph{M2A: Synergizing Mathematical and Agentic Reasoning in Large Language Models}},
+arXiv:2605.09879v2 (2026).
+
+\bibitem{r6}
+K. Ding et al.,
+\href{https://arxiv.org/abs/2612.25872}{\emph{Can Weight-Space Programming Replace GRPO for LLM Post-Training?}}
+arXiv:2612.25872 (2026).
+
+\bibitem{r57}
+G. Mahajan,
+\href{https://arxiv.org/abs/2612.15908}{\emph{Can Weight-Space Programming Misalign LLMs?}}
+arXiv:2612.15908 (2026).
+
+\bibitem{r58}
+R. Mendoza-Smith,
+\href{https://arxiv.org/abs/2611.38350}{\emph{A Useful Weight Repair Can Carry a Second Behaviour in the Same Coordinates}},
+arXiv:2611.38350 (2026).
+
+\end{thebibliography}
+\end{document}
+
+% Replication program. This section is ignored by TeX.
+%PY #!/usr/bin/env python3
+%PY """Numerical supplement to Editing Language Model Weights, ulam.ai.
+%PY 
+%PY Run python paper_checks.py [--seeds 64] [--out results.csv]
+%PY Python 3.11+ and NumPy are required. No training, network, datasets or model
+%PY downloads. Results count deterministic toy-decoder paths, not real-LM scores.
+%PY CSV key: ln/rms specify normalization. Each seed/method is one experiment.
+%PY returned marks a constructed candidate, success means matching all listed
+%PY targets and controls, margin_ok checks these paths at the required margin.
+%PY unseen_ok counts changed holdouts matched to the reference, damage counts
+%PY stable holdouts broken. Rows and span are code objectives. logit_error is
+%PY max absolute error on listed paths. For methods ending in 12, queries count
+%PY calibration labels and scans count additional candidate generations. In
+%PY the screening audit, screened counts visited prompts and distinct_sites
+%PY counts unique prediction prefixes for the selection rule in each run. forced
+%PY and exact count certified and observed holdout agreements. Listed paths
+%PY are diagnostic only for these methods. For one/nine, returned, real and
+%PY unlimited indicate integer-box, real-box and unrestricted-real feasibility.
+%PY For bias, returned flags real bias feasibility only. Blank cells are inapplicable. Floating comparisons are numerical tests only.
+%PY Use normal Python mode with assertions enabled.
+%PY The importable functions constraints(), solve() accept arrays from other models.
+%PY Only use them if the fixed-feature and scalar-response assumptions in the paper
+%PY have been independently established. Recheck after export and replay.
+%PY """
+%PY import os
+%PY for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
+%PY     os.environ[name] = "1"
+%PY import argparse
+%PY import sys
+%PY import csv
+%PY import itertools
+%PY from collections import defaultdict
+%PY import numpy as np
+%PY 
+%PY MARGIN = 1e-6
+%PY STEP = 1/8
+%PY LIMIT = 3
+%PY 
+%PY def constraints(z, g, y, margin=MARGIN):
+%PY     """z: N by V logits, g: N response per code step, y: N required indices.
+%PY     Return B with entries bounding a[v]-a[u] >= B[u,v], or None on a
+%PY     contradiction at g=0. a is in code units. Use safe precision near ties.
+%PY     """
+%PY     z, g, y = np.asarray(z, float), np.asarray(g, float), np.asarray(y, int)
+%PY     n, v = z.shape
+%PY     assert y.shape == g.shape == (n,) and margin > 0
+%PY     assert np.all((0 <= y) & (y < v)) and np.isfinite(z).all() and np.isfinite(g).all()
+%PY     B = np.full((v, v), -np.inf)
+%PY     for row, scale, win in zip(z, g, y):
+%PY         r = row - row[win] + margin
+%PY         r[win] = -np.inf
+%PY         if scale == 0:
+%PY             if r.max() > 0:
+%PY                 return None
+%PY         elif scale > 0:
+%PY             B[:, win] = np.maximum(B[:, win], r/scale)
+%PY         else:
+%PY             B[win] = np.maximum(B[win], r/(-scale))
+%PY     return B
+%PY 
+%PY def paths(B):
+%PY     """Max-plus Floyd-Warshall. None means positive cycle."""
+%PY     D = np.array(B, dtype=float, copy=True)
+%PY     d = np.diag_indices(len(D))
+%PY     D[d] = np.maximum(D[d], 0)
+%PY     for k in range(len(D)):
+%PY         D = np.maximum(D, D[:, k, None] + D[k, None, :])
+%PY         if np.max(D[d]) > 0:
+%PY             return None
+%PY     return D
+%PY 
+%PY def antichain(D, root):
+%PY     """Choose a largest set of rows that can all be pinned to the root."""
+%PY     C = [i for i in range(root) if D[i, root] <= 0 and D[root, i] <= 0]
+%PY     adj = {i: [j for j in C if D[i, j] > 0] for i in C}
+%PY     right = {}
+%PY     def augment(i, seen):
+%PY         for j in adj[i]:
+%PY             if j in seen:
+%PY                 continue
+%PY             seen.add(j)
+%PY             if j not in right or augment(right[j], seen):
+%PY                 right[j] = i
+%PY                 return True
+%PY         return False
+%PY     for i in C:
+%PY         augment(i, set())
+%PY     left = set(C) - set(right.values())
+%PY     stack = sorted(left)
+%PY     reached = set()
+%PY     while stack:
+%PY         i = stack.pop()
+%PY         for j in adj[i]:
+%PY             if j not in reached:
+%PY                 reached.add(j)
+%PY                 if right[j] not in left:
+%PY                     left.add(right[j])
+%PY                     stack.append(right[j])
+%PY     free = sorted(left - reached)
+%PY     assert len(free) == len(C) - len(right)
+%PY     return free
+%PY 
+%PY def solve(B, limit=LIMIT, priority="range", integer=True):
+%PY     """Uniform symmetric code bounds. Modes range (then sparsity), sparse
+%PY     (then range), or relaxed (return minimum-range centred real solution).
+%PY     Returns None if infeasible. Small dense reference implementation.
+%PY     """
+%PY     if B is None:
+%PY         return None
+%PY     n = len(B)
+%PY     if priority == 'relaxed':
+%PY         integer = False
+%PY     A = np.ceil(B) if integer else B.copy()
+%PY     D = paths(A)
+%PY     if D is None:
+%PY         return None
+%PY     spread = D.max()
+%PY     if spread > 2*limit:
+%PY         return None
+%PY     if priority == "relaxed":
+%PY         return D.max(axis=0) - spread/2
+%PY     assert integer and priority in ("range", "sparse")
+%PY     def at(r):
+%PY         H = np.full((n+2, n+2), -np.inf)
+%PY         H[:n, :n] = A
+%PY         # root n fixes zero, auxiliary n+1 is the lower endpoint
+%PY         H[n, :n] = -limit
+%PY         H[:n, n] = -limit
+%PY         H[n+1, :n] = 0
+%PY         H[:n, n+1] = -r
+%PY         D = paths(H)
+%PY         assert D is not None
+%PY         F = antichain(D, n)
+%PY         H[n, F] = H[F, n] = 0
+%PY         x = paths(H)[n, :n].astype(int)
+%PY         assert np.all(x[None, :] - x[:, None] >= A)
+%PY         assert np.max(np.abs(x)) <= limit and np.ptp(x) <= r
+%PY         assert np.sum(x == 0) == len(F)
+%PY         return x
+%PY     lo = int(spread)
+%PY     if priority == "range":
+%PY         return at(lo)
+%PY     hi = 2*limit
+%PY     optimum = np.count_nonzero(at(hi))
+%PY     while lo < hi:
+%PY         mid = (lo + hi)//2
+%PY         if np.count_nonzero(at(mid)) <= optimum:
+%PY             hi = mid
+%PY         else:
+%PY             lo = mid + 1
+%PY     return at(lo)
+%PY 
+%PY def oracle_checks():
+%PY     """Compare both objectives with enumeration on feasible and infeasible inputs."""
+%PY     rng = np.random.default_rng(98765)
+%PY     exact = 0
+%PY     grid = np.array(list(itertools.product(range(-2,3), repeat=5)))
+%PY     span = np.ptp(grid, axis=1)
+%PY     cost = (grid != 0).sum(axis=1)
+%PY     for _ in range(500):
+%PY         B = rng.integers(-7, 6, (5,5))/2
+%PY         B[rng.random((5,5)) < 0.67] = -np.inf
+%PY         np.fill_diagonal(B, -np.inf)
+%PY         ok = np.all(grid[:, None, :] - grid[:, :, None] >= B, axis=(1,2))
+%PY         exact += int(ok.any())
+%PY         for mode, a, b in [('range',span,cost), ('sparse',cost,span)]:
+%PY             x = solve(B,2,mode)
+%PY             assert (x is None) == (not ok.any())
+%PY             if x is not None:
+%PY                 obj = np.ptp(x), np.count_nonzero(x)
+%PY                 assert (obj if mode == 'range' else obj[::-1]) == min(zip(a[ok], b[ok]))
+%PY     print("Exhaustive comparisons: 500 instances x 3125 codes,", exact, "feasible")
+%PY 
+%PY 
+%PY def rectangular(H, outgoing, incoming):
+%PY     """H: core x core. Others have no edges to each other.
+%PY     outgoing: core -> others. incoming: others -> core.
+%PY     Return distances core-core, core-others and others-core or None.
+%PY     Quadratic core work per outside token, never form a full V by V array.
+%PY     """
+%PY     H,outgoing,incoming = (np.asarray(x,float) for x in (H,outgoing,incoming))
+%PY     h = len(H)
+%PY     assert H.shape==(h,h) and incoming.shape[::-1]==outgoing.shape and len(outgoing)==h
+%PY     if incoming.shape[0] == 0:
+%PY         K = paths(H)
+%PY         return None if K is None else (K,outgoing.copy(),incoming.copy())
+%PY     T = H.copy()
+%PY     for i in range(h):
+%PY         T[i] = np.maximum(T[i], (outgoing[i,:,None]+incoming).max(axis=0))
+%PY     K = paths(T)
+%PY     if K is None:
+%PY         return None
+%PY     to = np.full_like(outgoing,-np.inf)
+%PY     back = np.full_like(incoming,-np.inf)
+%PY     for i in range(h):
+%PY         to[i] = np.max(K[i,:,None]+outgoing,axis=0)
+%PY         back[:,i] = np.max(incoming+K[None,:,i],axis=1)
+%PY     return K,to,back
+%PY 
+%PY 
+%PY def suffix_cut(K, to, back, allowed):
+%PY     """Minimum cut on the sorted suffix network. For small validation tests
+%PY     we use integer residual paths. A production solver can use faster flow."""
+%PY     from collections import deque
+%PY     h = len(K)
+%PY     left_dist = np.vstack((K,back))[allowed,:]
+%PY     right_dist = np.hstack((K,to))[:,allowed]
+%PY     n = len(allowed)
+%PY     source = (h+2)*n
+%PY     sink = source+1
+%PY     arcs = [dict() for _ in range(sink+1)]
+%PY     def edge(u,v,capacity):
+%PY         arcs[u][v] = capacity
+%PY         arcs[v][u] = 0
+%PY     for j in range(n):
+%PY         edge(source,j,1)
+%PY         edge(j+n,sink,1)
+%PY     for t in range(h):
+%PY         order = np.argsort(right_dist[t],kind='stable')
+%PY         begin = (2+t)*n
+%PY         cutoffs = np.searchsorted(right_dist[t,order], -left_dist[:,t],side="right")
+%PY         for j in range(n):
+%PY             if cutoffs[j]<n:
+%PY                 edge(j,begin+cutoffs[j],n+1)
+%PY             edge(begin+j,n+order[j],n+1)
+%PY             if j<n-1:
+%PY                 edge(begin+j,begin+j+1,n+1)
+%PY     flow = 0
+%PY     while True:
+%PY         parent = {source:None}
+%PY         todo = deque([source])
+%PY         while todo and sink not in parent:
+%PY             u = todo.popleft()
+%PY             for v,c in arcs[u].items():
+%PY                 if c>0 and v not in parent:
+%PY                     parent[v] = u
+%PY                     todo.append(v)
+%PY         if sink not in parent:
+%PY             A = [allowed[j] for j in range(n) if j in parent and n+j not in parent]
+%PY             assert len(A)==n-flow
+%PY             return A
+%PY         v = sink
+%PY         while v!=source:
+%PY             u = parent[v]
+%PY             arcs[u][v] -= 1
+%PY             arcs[v][u] += 1
+%PY             v = u
+%PY         flow += 1
+%PY 
+%PY def check_rectangular():
+%PY     rng = np.random.default_rng(9543)
+%PY     for t in range(500):
+%PY         h,n = 5,22
+%PY         x = rng.integers(-3,4,n)
+%PY         B = (x[None,:]-x[:,None]-rng.integers(0,7,(n,n))).astype(float)
+%PY         B[rng.random((n,n))<.4]=-np.inf
+%PY         B[h:,h:] = -np.inf
+%PY         if t%2:
+%PY             B[0,h] = B[h,0] = 1
+%PY         D = paths(B)
+%PY         result = rectangular(B[:h,:h],B[:h,h:],B[h:,:h])
+%PY         assert (result is None)==(D is None)
+%PY         if result is None:
+%PY             continue
+%PY         K,to,back = result
+%PY         outside = np.max(back[:,:,None] + to[None,:,:],axis=1)
+%PY         np.fill_diagonal(outside,0)
+%PY         # Test both sides of the matching on all vertices (artificial
+%PY         # disconnected reference used only by the dense routine).
+%PY         core = list(range(n))
+%PY         A = suffix_cut(K,to,back,core)
+%PY         assert np.all(D[np.ix_(A,A)] <= 0)
+%PY         assert len(A)==len(antichain(np.pad(D, ((0,1),(0,1)),constant_values=-np.inf),n))
+%PY         assert np.array_equal(D,np.block([[K,to],[back,outside]]))
+%PY     print("Rectangular versus full closure: 500 instances, 250 feasible suffix cuts")
+%PY     h,n = 18,50000
+%PY     x = rng.integers(-3,4,n)
+%PY     out = (x[None,h:] - x[:h,None] - rng.integers(0,7,(h,n-h))).astype(float)
+%PY     inc = (x[None,:h] - x[h:,None] - rng.integers(0,7,(n-h,h))).astype(float)
+%PY     K,A,C = rectangular(np.full((h,h),-np.inf),out,inc)
+%PY     # Check every supplied bound from one source potential.
+%PY     y = np.r_[K[0],A[0]]
+%PY     assert (y[None,h:]-y[:h,None] >= out).all()
+%PY     assert (y[None,:h]-y[h:,None] >= inc).all()
+%PY     print("50,000-vertex closure entries retained:",K.size+A.size+C.size)
+%PY 
+%PY class Decoder:
+%PY     """One causal pre-normalized block with tied embeddings and a final norm."""
+%PY     def __init__(self, seed, rms=False, v=16, d=32):
+%PY         rng = np.random.default_rng(seed)
+%PY         self.rms = rms
+%PY         self.E = rng.integers(-2,3,(v,d))
+%PY         self.v, self.d = v,d
+%PY         self.P = rng.normal(0,.35,(6,d))
+%PY         self.q,self.k,self.vv,self.o,self.a,self.b = rng.normal(0,1/np.sqrt(d),(6,d,d))
+%PY         self.gain = 1 + .6*rng.choice([-1,1],size=d)
+%PY         self.inputs = rng.permutation(np.array(list(itertools.product(range(v),repeat=2))))
+%PY     def norm(self, x):
+%PY         if not self.rms:
+%PY             x = x - x.mean(axis=-1, keepdims=True)
+%PY         return x / np.sqrt((x*x).mean(axis=-1,keepdims=True)+1e-5)
+%PY     def score(self, p, a):
+%PY         # The int8 container stores exact integer codes. No lossy recentering.
+%PY         codes = self.E + a[:,None]
+%PY         assert np.all((-8 <= codes) & (codes <= 7)) and np.all(codes == np.rint(codes))
+%PY         E = codes.astype(np.int8).astype(float)*STEP
+%PY         t = p.shape[1]
+%PY         x = E[p] + self.P[:t]
+%PY         u = self.norm(x)
+%PY         # Only the last query is needed for a one-block decoder.
+%PY         raw = ((u @ self.k) * (u[:,-1:] @ self.q)).sum(axis=-1)/np.sqrt(self.d)
+%PY         w = np.exp(raw-raw.max(axis=-1, keepdims=True))
+%PY         w /= w.sum(axis=-1,keepdims=True)
+%PY         x = x[:,-1]+(w[:,:,None]*(u @ self.vv)).sum(axis=1) @ self.o
+%PY         x += np.tanh(self.norm(x) @ self.a) @ self.b
+%PY         h = self.norm(x)*self.gain
+%PY         return h @ E.T, STEP*h.sum(axis=1)
+%PY     def run(self, p, a, forced=None):
+%PY         pieces = []
+%PY         for j in range(4):
+%PY             z, g = self.score(p,a)
+%PY             y = z.argmax(axis=1) if forced is None else forced[:,j]
+%PY             pieces.append((z,g,y))
+%PY             p = np.column_stack((p,y))
+%PY         return tuple(np.stack(t,axis=1) for t in zip(*pieces))
+%PY 
+%PY 
+%PY def closure(B, limit=LIMIT):
+%PY     """Include the common zero reference for the code bounds."""
+%PY     n = len(B)
+%PY     A = np.full((n+1,n+1),float(-limit))
+%PY     A[:n,:n] = np.ceil(B)
+%PY     D = paths(A)
+%PY     return None if D is None else D[:n,:n]
+%PY 
+%PY def open_pairs(D,z,g,y):
+%PY     """Numbers of comparisons not forced by all code assignments.
+%PY     The input paths y have shape (batch, steps) and are teacher-forced in z,g.
+%PY     """
+%PY     base = np.take_along_axis(z,y[:,:,None],axis=-1) - z
+%PY     lower = np.where(g[:,:,None] >= 0, D.T[y], D[y])
+%PY     worst = base + np.abs(g[:,:,None])*lower
+%PY     ok = np.arange(len(D)) != y[:,:,None]
+%PY     return np.sum(ok & (worst < MARGIN),axis=(1,2))
+%PY 
+%PY def check_implications():
+%PY     # Compare forced-path queries with all compatible codes. No generation
+%PY     # needed for this check: equality is tested at each stipulated prefix.
+%PY     rng = np.random.default_rng(763)
+%PY     X = np.array(list(itertools.product(range(-1,2),repeat=4)))
+%PY     tested = 0
+%PY     for _ in range(100):
+%PY         B = rng.integers(-2,3,(4,4)).astype(float)
+%PY         B[rng.random((4,4))<.75]=-np.inf
+%PY         np.fill_diagonal(B,-np.inf)
+%PY         ok = np.all(X[:,None,:] - X[:,:,None] >= B,axis=(1,2))
+%PY         D = closure(B,1)
+%PY         assert bool(ok.any()) == (D is not None)
+%PY         if D is None:
+%PY             continue
+%PY         z = rng.normal(size=(10,3,4))
+%PY         g = rng.normal(size=(10,3))
+%PY         y = z.argmax(axis=2)
+%PY         s = z + g[None,:,:,None]*X[ok,None,None,:]
+%PY         dif = np.take_along_axis(s,y[None,:,:,None],axis=-1) - s
+%PY         gold = ((dif.min(axis=0)<MARGIN) & (np.arange(4)!=y[:,:,None])).sum(axis=(1,2))
+%PY         assert np.array_equal(open_pairs(D,z,g,y),gold)
+%PY         tested += len(y)
+%PY     print("Independently enumerated path queries:",tested)
+%PY 
+%PY def acquire(model, base, p, oracle, rec, evaluate):
+%PY     """Queries return a complete four-token path. The policy has no access to
+%PY     reference weights, changed/control indicators or holdout gold labels."""
+%PY     n = model.v
+%PY     for name in ('uniform12','skip12','margin12','most12'):
+%PY         gate = np.full((n,n),-np.inf)
+%PY         pool = np.ones(128,bool)
+%PY         asked = []
+%PY         scans = 0
+%PY         for _ in range(12):
+%PY             if name == 'uniform12':
+%PY                 j = int(np.flatnonzero(pool)[0])
+%PY             else:
+%PY                 x = solve(gate)
+%PY                 zp,g,yp = model.run(p[:128],x)
+%PY                 # Reconstruct the frozen logits at the provisional prefixes.
+%PY                 z = zp-g[:,:,None]*x
+%PY                 risk = open_pairs(closure(gate),z,g,yp)
+%PY                 scans += len(risk)
+%PY                 risk[~pool] = 0
+%PY                 if not risk.any():
+%PY                     break
+%PY                 if name == 'margin12':
+%PY                     s = np.sort(zp,axis=2)
+%PY                     gap = (s[:,:,-1]-s[:,:,-2]).min(axis=1)
+%PY                     j = int(np.argmin(np.where(risk>0,gap,np.inf)))
+%PY                 else:
+%PY                     j = int(np.flatnonzero(risk)[0] if name=='skip12' else np.argmax(risk))
+%PY             asked.append(j)
+%PY             pool[j] = False
+%PY             y = oracle(j)
+%PY             z,g,_ = model.run(p[j:j+1],base,y)
+%PY             gate = np.maximum(gate,constraints(z[0],g[0],y[0]))
+%PY         x = solve(gate)
+%PY         evaluate(name,x)
+%PY         rec[-1]["ask_order"] = " ".join(map(str,asked))
+%PY         D = closure(gate)
+%PY         zp,g,yp = model.run(p[128:],x)
+%PY         guaranteed = open_pairs(D,zp-g[:,:,None]*x,g,yp)==0
+%PY         # The reference belongs to the family. Check this diagnostic only
+%PY         # after all the policy decisions.
+%PY         held = np.concatenate([oracle(j) for j in range(128,256)])
+%PY         assert np.all(held[guaranteed] == yp[guaranteed])
+%PY         rec[-1].update(queries=len(asked), scans=scans,forced=guaranteed.sum(),
+%PY                        exact=(held==yp).all(axis=1).sum())
+%PY         assert all(np.array_equal(model.run(p[j:j+1],x)[2],oracle(j)) for j in asked)
+%PY 
+%PY def trial(seed, rms=False):
+%PY     model = Decoder(seed, rms)
+%PY     n = model.v
+%PY     base = np.zeros(n,int)
+%PY     ref = base.copy()
+%PY     ref[:4] = [2,-2,1,-1]
+%PY     p = model.inputs
+%PY     z0,g0,y0 = model.run(p,base)
+%PY     zr,gr,yr = model.run(p,ref)
+%PY     z,g,_ = model.run(p,base,yr)
+%PY     dif = np.any(y0!=yr,axis=1)
+%PY     t = np.flatnonzero(dif[:128])[:6]
+%PY     c = np.flatnonzero(~dif[:128])[:24]
+%PY     assert len(t) + len(c) > 0
+%PY     h = np.arange(128,len(p))
+%PY     r, u = h[dif[h]], h[~dif[h]]
+%PY     listed = np.r_[t,c]
+%PY     first = (t, (y0[t]!=yr[t]).argmax(axis=1))
+%PY     stats = []
+%PY     def build(ix):
+%PY         return constraints(z[ix].reshape(-1,n), g[ix].ravel(), yr[ix].ravel())
+%PY     def evaluate(label,a):
+%PY         entry = dict(seed=seed, norm="rms" if rms else "ln", method=label,
+%PY                      returned=int(a is not None), targets=len(t), controls=len(c),
+%PY                      unseen_changed=len(r), unseen_stable=len(u))
+%PY         if a is not None:
+%PY             zp,gp,yp = model.run(p,a)
+%PY             replay,_,_ = model.run(p[listed],a,yr[listed])
+%PY             prediction = z[listed]+g[listed,:,None]*a
+%PY             mismatch = np.max(np.abs(replay-prediction))
+%PY             chosen = np.take_along_axis(replay,yr[listed,:,None],axis=-1).squeeze(-1)
+%PY             others = np.where(np.arange(n)==yr[listed,:,None], -np.inf, replay).max(axis=-1)
+%PY             good = (yp == yr).all(axis=1)
+%PY             entry.update(success=int(np.all(good[listed])), margin_ok=int((chosen-others).min()>=MARGIN),
+%PY                   target_ok=good[t].sum(), control_ok=good[c].sum(), unseen_ok=good[r].sum(),
+%PY                   damage=(~good[u]).sum(), rows=np.count_nonzero(a), span=np.ptp(a),
+%PY                   logit_error=mismatch)
+%PY         stats.append(entry)
+%PY     B = build(listed)
+%PY     if not rms:
+%PY         # Exactly test feasibility of unrestricted real additive token
+%PY         # biases. This ignores both the finite grid and any shift budget.
+%PY         bz = z[listed].reshape(-1,n)
+%PY         bias = constraints(bz, np.ones(len(bz)), yr[listed].ravel())
+%PY         bpaths = paths(bias)
+%PY         passes = bpaths is not None
+%PY         if passes:
+%PY             potential = bpaths.max(axis=0)
+%PY             gap = potential[None,:] - potential[:,None] - bias
+%PY             assert np.min(gap) >= -1e-10
+%PY         stats.append(dict(seed=seed,norm="ln",method="bias",returned=int(passes)))
+%PY     if rms:
+%PY         evaluate("joint", solve(B))
+%PY         return stats
+%PY     evaluate("unchanged",base)
+%PY     evaluate("first",solve(build(first)))
+%PY     evaluate("targets",solve(build(t)))
+%PY     q = solve(B, priority="relaxed", integer=False)
+%PY     assert np.all(q[None,:]-q[:,None] >= B-1e-10)
+%PY     rounded = np.rint(q).astype(int)
+%PY     evaluate("nearest",rounded)
+%PY     # Sweep the common rounding phase. Score only the listed constraints.
+%PY     breaks = sorted(set([0.,1.] + list(np.mod(-q,1.))))
+%PY     phases = [np.floor(q + (lo+hi)/2).astype(int) for lo,hi in zip(breaks,breaks[1:])]
+%PY     def phase_key(x):
+%PY         return (np.sum(x[None,:]-x[:,None] < B), np.count_nonzero(x), np.abs(x).sum())
+%PY     evaluate("phase",min(phases,key=phase_key))
+%PY     col = paths(np.ceil(B)).max(axis=0).astype(int)
+%PY     offsets = range(-LIMIT-col.min(),LIMIT-col.max()+1)
+%PY     simple = min((col+j for j in offsets),key=lambda x:(np.count_nonzero(x),np.abs(x).sum()))
+%PY     evaluate("simple",simple)
+%PY     evaluate("joint",solve(B))
+%PY     evaluate("reverse",-solve(B.T))
+%PY     evaluate("sparse",solve(B,priority="sparse"))
+%PY     evaluate("reference",ref)
+%PY     for result in stats:
+%PY         if result['method'] in ('simple','joint','reverse','sparse','reference'):
+%PY             assert result['success'] and result['margin_ok']
+%PY     # Verify that the reference margins on this finite universe are sufficient.
+%PY     s = np.sort(zr,axis=2)
+%PY     assert np.min(s[:,:,-1]-s[:,:,-2]) >= MARGIN
+%PY     acquire(model, base, p, lambda j:yr[j:j+1], stats, evaluate)
+%PY     # Negative test: cyclic successor of the first token, preserving suffix.
+%PY     # Controls are the next eight prompts with their own base continuations.
+%PY     y = y0[:9].copy()
+%PY     y[0,0]=(y[0,0]+1)%n
+%PY     za,ga,_ = model.run(p[:9],base,y)
+%PY     ar = constraints(za.reshape(-1,n), ga.ravel(), y.ravel())
+%PY     ah = constraints(za[:1].reshape(-1,n), ga[:1].ravel(), y[:1].ravel())
+%PY     for name,b in (('one',ah),('nine',ar)):
+%PY         a = solve(b)
+%PY         if a is not None:
+%PY             k = 1 if name=='one' else 9
+%PY             zp,_,out=model.run(p[:k],a)
+%PY             assert np.array_equal(out,y[:k])
+%PY             s=np.sort(zp,axis=-1)
+%PY             assert (s[:,:,-1]-s[:,:,-2]).min()>=MARGIN
+%PY         stats.append(dict(seed=seed,norm="ln",method=name, returned=int(a is not None),
+%PY                           real=int(solve(b,priority="relaxed",integer=False) is not None),
+%PY                           unlimited=int(b is not None and paths(b) is not None)))
+%PY     return stats
+%PY 
+%PY def summary(rows):
+%PY     groups=defaultdict(list)
+%PY     for row in rows:
+%PY         groups[(row['norm'],row['method'])].append(row)
+%PY     for k, entries in groups.items():
+%PY         feasible = [e for e in entries if e['returned']]
+%PY         print(k, "returned",len(feasible),"/",len(entries))
+%PY         if k[1]=='bias':
+%PY             continue
+%PY         if k[1] in ('one','nine'):
+%PY             print(' real bounded',sum(e['real'] for e in entries),
+%PY                   'real unbounded',sum(e['unlimited'] for e in entries))
+%PY         elif k[1].endswith('12'):
+%PY             print("  total over fixed-budget runs", {a:int(sum(e[a] for e in feasible))
+%PY                 for a in ('queries','scans','forced','exact','unseen_ok','damage','rows','span')})
+%PY         elif feasible:
+%PY             print("  total over returned instances", {a:int(sum(e[a] for e in feasible))
+%PY                 for a in ('success','margin_ok','targets','target_ok','controls','control_ok',
+%PY                     'unseen_changed','unseen_ok','unseen_stable','damage','rows','span')})
+%PY             print("  max logit mismatch",max(e['logit_error'] for e in feasible))
+%PY     for key in ('skip12','margin12','most12'):
+%PY         d = np.array([a['exact']-b['exact'] for a,b in zip(groups['ln',key],groups['ln','uniform12'])])
+%PY         print(key, 'vs uniform12, gains/ties/losses:', sum(d>0),sum(d==0),sum(d<0),'mean delta:',d.mean())
+%PY     for a,b,k in (('most12','uniform12','exact'),('most12','margin12','exact'),
+%PY                   ('joint','simple','damage'),('joint','simple','unseen_ok')):
+%PY         delta = np.array([x[k]-y[k] for x,y in zip(groups['ln',a],groups['ln',b])])
+%PY         draws = np.random.default_rng(7265).choice(delta, size=(10000,len(delta)))
+%PY         bounds = np.quantile(draws.mean(axis=1)/128*100,[.025,.975])
+%PY         print(a,b,k,'positive/tie/negative',sum(delta>0),sum(delta==0),sum(delta<0),
+%PY               'difference (percentage points on all holdouts)',100*delta.mean()/128,
+%PY               'paired seed bootstrap',bounds)
+%PY     for k in ('rows','span','unseen_ok','damage'):
+%PY         delta = np.array([a[k]-b[k] for a,b in zip(groups['ln','joint'],groups['ln','sparse'])])
+%PY         print(k,'range priority minus sparsity priority, negative/tied/positive:',
+%PY               sum(delta<0),sum(delta==0),sum(delta>0))
+%PY 
+%PY 
+%PY def exact_feasible(z, g, y):
+%PY     """Check feasibility with exact rationals conditional on recorded binary64
+%PY     inputs. Uses independent relaxation, and the mathematical margin 1/10**6.
+%PY     Returns real, boxed real, boxed integer indicators."""
+%PY     from fractions import Fraction as Q
+%PY     from math import ceil
+%PY     n = z.shape[-1]
+%PY     edges = {}
+%PY     gap = Q(1,10**6)
+%PY     for row, scale, win in zip(z.reshape(-1,n), g.flat, y.flat):
+%PY         w = Q(float(row[win]))
+%PY         s = Q(float(scale))
+%PY         for k in range(n):
+%PY             if k == win:
+%PY                 continue
+%PY             b = gap + Q(float(row[k])) - w
+%PY             if s == 0:
+%PY                 if b > 0:
+%PY                     return (0,0,0)
+%PY                 continue
+%PY             key = (k,int(win)) if s>0 else (int(win),k)
+%PY             val = b/abs(s)
+%PY             if key not in edges or val>edges[key]:
+%PY                 edges[key]=val
+%PY     def propagate(whole):
+%PY         arcs = [(u,v,ceil(w) if whole else w) for (u,v),w in edges.items()]
+%PY         a = [0]*n
+%PY         for _ in range(n):
+%PY             b = a.copy()
+%PY             for u,v,w in arcs:
+%PY                 b[v] = max(b[v],a[u]+w)
+%PY             if b==a:
+%PY                 return max(a)
+%PY             a=b
+%PY         return None
+%PY     d = propagate(False)
+%PY     k = propagate(True)
+%PY     return (int(d is not None),int(d is not None and d<=2*LIMIT),
+%PY             int(k is not None and k<=2*LIMIT))
+%PY 
+%PY def extra_checks(rows, count):
+%PY     """Independent checks and equal-ceiling cost sensitivity. No fitted solver
+%PY     receives a held-out label. Indexing results by seed keeps the tests paired."""
+%PY     rec = {(r['seed'],r['norm'],r['method']):r for r in rows}
+%PY     prices = (1,16,32,64,128,256,512,1024,2048)
+%PY     labels = [min(128,12+1536//price) for price in prices]
+%PY     scores = defaultdict(list)
+%PY     mins = {False:np.inf,True:np.inf}
+%PY     max_tie_error = 0.
+%PY     for seed in range(count):
+%PY         a = np.zeros(16,int)
+%PY         a[:4] = [2,-2,1,-1]
+%PY         base = np.zeros_like(a)
+%PY         for rms in (True,False):
+%PY             model=Decoder(seed,rms)
+%PY             p=model.inputs
+%PY             zr,gr,yr=model.run(p,a)
+%PY             s=np.sort(zr,axis=2)
+%PY             mins[rms]=min(mins[rms],(s[:,:,-1]-s[:,:,-2]).min())
+%PY             assert mins[rms] >= MARGIN
+%PY         # The loop leaves the centered model active. All held-out reference
+%PY         # strings are used strictly for evaluating the fitted predictions.
+%PY         z,g,_=model.run(p,base,yr)
+%PY         z0,g0,y0=model.run(p,base)
+%PY         dif=(yr!=y0).any(axis=1)
+%PY         ix=np.r_[np.flatnonzero(dif[:128])[:6], np.flatnonzero(~dif[:128])[:24]]
+%PY         assert exact_feasible(z[ix], np.ones_like(g[ix]), yr[ix])[0] == rec[seed,'ln','bias']['returned']
+%PY         target=y0[:9].copy()
+%PY         target[0,0]=(target[0,0]+1)%16
+%PY         za,ga,_=model.run(p[:9],base,target)
+%PY         for name,n in (('one',1),('nine',9)):
+%PY             r=rec[seed,'ln',name]
+%PY             assert exact_feasible(za[:n],ga[:n],target[:n]) == (r['unlimited'],r['real'],r['returned'])
+%PY         # Compare tied forward passes with an edited copy of the output head
+%PY         # alone, on every original path and every reference path.
+%PY         for zz,gg,yy in ((z0,g0,y0),(z,g,yr)):
+%PY             edited=model.run(p,a,yy)[0]
+%PY             direct=zz+gg[:,:,None]*a
+%PY             max_tie_error=max(max_tie_error,np.abs(edited-direct).max())
+%PY         for n in labels:
+%PY             b=constraints(z[:n].reshape(-1,16),g[:n].ravel(),yr[:n].ravel())
+%PY             x=solve(b)
+%PY             ans=model.run(p,x)[2]
+%PY             assert np.array_equal(ans[:n],yr[:n])
+%PY             hit=(ans[128:]==yr[128:]).all(axis=1)
+%PY             stable=~dif[128:]
+%PY             scores[n].append((int(hit.sum()),int((stable & ~hit).sum())))
+%PY             if n==12:
+%PY                 assert hit.sum()==rec[seed,'ln','uniform12']['exact']
+%PY     print('Exact checks passed. Min reference gaps, LN/RMS:',mins[False],mins[True])
+%PY     print('Max common-prefix logit discrepancy',max_tie_error)
+%PY     chosen=np.array([rec[k,'ln','most12']['exact'] for k in range(count)])
+%PY     print('Price, random labels, exact, damage, count-policy W/T/L, pp difference, 95% interval')
+%PY     for price,n in zip(prices,labels):
+%PY         hit,damage=np.array(scores[n]).T
+%PY         delta=chosen-hit
+%PY         draws=np.random.default_rng(7265).choice(delta,(10000,count))
+%PY         endpoints=np.quantile(draws.mean(1)*100/128,[.025,.975])
+%PY         print(price,n,hit.sum(),damage.sum(),(delta>0).sum(),(delta==0).sum(),(delta<0).sum(),
+%PY               delta.mean()*100/128,endpoints)
+%PY 
+%PY 
+%PY def sensitivity(count=64):
+%PY     """Fixed decoder splits. Change only the reference shift and reselect labels."""
+%PY     for name in ('original','permuted','repeated','half','signed'):
+%PY         data = []
+%PY         mingap = np.inf
+%PY         for seed in range(count):
+%PY             m = Decoder(seed)
+%PY             p, base = m.inputs, np.zeros(16,int)
+%PY             a = base.copy()
+%PY             a[:4] = [2,-2,1,-1]
+%PY             if name == 'permuted':
+%PY                 a = np.random.default_rng(9000+seed).permutation(a)
+%PY             if name == 'repeated':
+%PY                 a = np.tile(a[:4],4)
+%PY             if name in ('half','signed'):
+%PY                 a = np.repeat([1,0 if name=='half' else -1],8)
+%PY             y0 = m.run(p,base)[2]
+%PY             zr,_,yr = m.run(p,a)
+%PY             s = np.sort(zr,axis=-1)
+%PY             mingap = min(mingap,(s[:,:,-1]-s[:,:,-2]).min())
+%PY             assert mingap >= MARGIN
+%PY             dif = (y0!=yr).any(1)
+%PY             t,c = np.flatnonzero(dif[:128])[:6], np.flatnonzero(~dif[:128])[:24]
+%PY             ix = np.r_[t,c]
+%PY             z,g,_ = m.run(p[ix],base,yr[ix])
+%PY             B = constraints(z.reshape(-1,16),g.ravel(),yr[ix].ravel())
+%PY             col = paths(np.ceil(B)).max(axis=0).astype(int)
+%PY             shifts = range(-LIMIT-col.min(),LIMIT-col.max()+1)
+%PY             b = min((col+i for i in shifts),key=lambda x:(np.count_nonzero(x),np.abs(x).sum()))
+%PY             flags = dif[128:]
+%PY             row = [dif[:128].sum(),(~dif[:128]).sum(),flags.sum(),(~flags).sum(),len(t),len(c)]
+%PY             for x in (b,solve(B),-solve(B.T)):
+%PY                 assert np.ptp(x) == np.ptp(b)
+%PY                 replay,_,out=m.run(p,x)
+%PY                 good=(out==yr).all(axis=1)
+%PY                 margins=np.sort(replay[ix],axis=-1)
+%PY                 assert (margins[:,:,-1]-margins[:,:,-2]).min() >= MARGIN
+%PY                 assert good[ix].all()
+%PY                 hit = good[128:]
+%PY                 row += [(flags & hit).sum(),(~flags & ~hit).sum(),np.count_nonzero(x),np.ptp(x)]
+%PY             data.append(row)
+%PY         tab = np.array(data)
+%PY         delta = tab[:,10]-tab[:,11]-tab[:,6]+tab[:,7]
+%PY         draws = np.random.default_rng(7265).choice(delta,(10000,count))
+%PY         print(name,'minimum gap',mingap,'aggregate counts',tab.sum(0))
+%PY         print('exact wins/ties/losses',(delta>0).sum(),(delta==0).sum(),(delta<0).sum(),
+%PY             'difference in points',100*delta.mean()/128,
+%PY             '95% interval',np.quantile(100*draws.mean(1)/128,[.025,.975]))
+%PY 
+%PY 
+%PY def suffix_ablation(count=64):
+%PY     """Number feasible for each requested prefix length, without/with controls."""
+%PY     totals = np.zeros((2,4,3),int)
+%PY     min_control = np.inf
+%PY     for seed in range(count):
+%PY         m,base = Decoder(seed),np.zeros(16,int)
+%PY         p = m.inputs[:9]
+%PY         z,_,y = m.run(p,base)
+%PY         s = np.sort(z[1:],axis=-1)
+%PY         min_control = min(min_control,(s[:,:,-1]-s[:,:,-2]).min())
+%PY         y[0,0] = (y[0,0]+1)%16
+%PY         z,g,_ = m.run(p,base,y)
+%PY         for ctrl in range(2):
+%PY             for i in range(4):
+%PY                 ix = np.r_[np.arange(i+1),np.arange(4,4+32*ctrl)]
+%PY                 totals[ctrl,i] += exact_feasible(z.reshape(-1,16)[ix],g.ravel()[ix],y.ravel()[ix])
+%PY     print("Minimum unedited control gap",min_control)
+%PY     print("Successor prefix feasibility, controls (0,8) by length by unrestricted, boxed, grid",totals)
+%PY 
+%PY 
+%PY def scan_audit(rows, count):
+%PY     """Replicate acquisition by rescoring the base logits at provisional prefixes.
+%PY     Only prediction sites visited by the scan policy enter this count.
+%PY     Units are predicted-token sites, not hardware timings. Skip permanently
+%PY     certified prompts. Keep a single forward cursor for skip12.
+%PY     """
+%PY     lookup = {(r['seed'], r['method']): r for r in rows if r['norm']=='ln'}
+%PY     for policy in ('skip12','most12','margin12'):
+%PY         obs=[]
+%PY         for seed in range(count):
+%PY             m = Decoder(seed)
+%PY             base = np.zeros(16,int)
+%PY             ref = base.copy()
+%PY             ref[:4]=[2,-2,1,-1]
+%PY             p=m.inputs
+%PY             # Count unique prefix sites in the scan trace.
+%PY             # Run fresh forwards in batches below to audit the counts.
+%PY             keys=set()
+%PY             active=np.arange(128)
+%PY             gate=np.full((16,16),-np.inf)
+%PY             scans,labels=0,0
+%PY             order=[]
+%PY             for _ in range(12):
+%PY                 if not len(active):
+%PY                     break
+%PY                 x=solve(gate)
+%PY                 tup=p[active]
+%PY                 scores=[]
+%PY                 for step in range(4):
+%PY                     z,g=m.score(tup,base)
+%PY                     zp=z+g[:,None]*x
+%PY                     y=zp.argmax(1)
+%PY                     scores.append((z,g,y))
+%PY                     tup=np.column_stack([tup,y])
+%PY                 z,g,y=map(lambda a:np.stack(a,1),zip(*scores))
+%PY                 # Check raw comparisons against the integer closure.
+%PY                 D=closure(gate)
+%PY                 best=np.take_along_axis(z,y[...,None],axis=-1)
+%PY                 L=np.where(g[...,None]<0,D[y],D.T[y])
+%PY                 scores_worst=best-z+abs(g[...,None])*L
+%PY                 risk=np.sum((np.arange(16)!=y[...,None])&(scores_worst<MARGIN),axis=(1,2))
+%PY                 ids=np.flatnonzero(risk)
+%PY                 take=ids[0]+1 if len(ids) and policy=='skip12' else len(active)
+%PY                 scans+=take
+%PY                 for path in tup[:take]:
+%PY                     keys.update(tuple(path[:k]) for k in range(2,6))
+%PY                 if not len(ids):
+%PY                     break
+%PY                 if policy=='most12':
+%PY                     chosen=risk.argmax()
+%PY                 elif policy=='margin12':
+%PY                     sorted_z=np.sort(z+g[...,None]*x)
+%PY                     low=(sorted_z[:,:,-1]-sorted_z[:,:,-2]).min(axis=1)
+%PY                     chosen=ids[np.argmin(low[ids])]
+%PY                 else:
+%PY                     chosen=ids[0]
+%PY                 idx=active[chosen]
+%PY                 order.append(idx)
+%PY                 if policy=='skip12':
+%PY                     active=active[take:]
+%PY                 else:
+%PY                     active=active[ids[ids!=chosen]]
+%PY                 ans=m.run(p[idx:idx+1],ref)[2]
+%PY                 z,g,_=m.run(p[idx:idx+1],base,ans)
+%PY                 gate=np.maximum(gate,constraints(z[0],g[0],ans[0]))
+%PY                 labels+=1
+%PY             q=p[128:]
+%PY             x=solve(gate)
+%PY             result=m.run(q,x)[2]
+%PY             gold=m.run(q,ref)[2]
+%PY             orig=m.run(q,base)[2]
+%PY             z,g,_=m.run(q,base,result)
+%PY             sure=(open_pairs(closure(gate),z,g,result)==0)
+%PY             hit=(result==gold).all(1)
+%PY             stable=(orig==gold).all(1)
+%PY             old=lookup[seed,policy]
+%PY             assert old["ask_order"] == " ".join(map(str,order))
+%PY             assert (labels,hit.sum(),(stable&~hit).sum(),sure.sum()) == tuple(
+%PY                 old[a] for a in ('queries','exact','damage','forced'))
+%PY             assert np.all(hit[sure])
+%PY             obs.append((scans,len(keys)))
+%PY             old.update(screened=scans,distinct_sites=len(keys))
+%PY         col=np.array(obs)
+%PY         print(policy,'screened paths / distinct sites: sum, min, max',
+%PY               col.sum(0),col.min(0),col.max(0))
+%PY 
+%PY 
+%PY def ceiling_check(rows, count):
+%PY     """Illustrative lower allowance for the full-pool counting rule.
+%PY     Each new selection prefix site is 1/4 unit, outside of the label price.
+%PY     A run exceeding the allowance must not be used at this budget.
+%PY     """
+%PY     lookup = {(r['seed'], r['method']): r for r in rows if r['norm']=='ln'}
+%PY     for price in (16,128):
+%PY         k=min(128,12+256//price)
+%PY         dif=[]
+%PY         for seed in range(count):
+%PY             old=lookup[seed,'most12']
+%PY             if old['distinct_sites']>4*256:
+%PY                 print("New cost ceiling not applicable to all runs.")
+%PY                 return
+%PY             m=Decoder(seed)
+%PY             ref=np.zeros(16,int)
+%PY             ref[:4]=[2,-2,1,-1]
+%PY             p=m.inputs
+%PY             yr=m.run(p,ref)[2]
+%PY             z,g,_=m.run(p[:k],np.zeros(16,int),yr[:k])
+%PY             x=solve(constraints(z.reshape(-1,16),g.ravel(),yr[:k].ravel()))
+%PY             out=m.run(p,x)[2]
+%PY             assert np.array_equal(out[:k],yr[:k])
+%PY             n=(out[128:]==yr[128:]).all(1).sum()
+%PY             dif.append((old['exact']-n,n))
+%PY         delta,hit=np.array(dif).T
+%PY         draws=np.random.default_rng(7265).choice(delta,(10000,count))
+%PY         print("Allowance 256, price, labels, random matches, gain, interval:",price,k,
+%PY               hit.sum(),100*delta.mean()/128,np.quantile(100*draws.mean(1)/128,[.025,.975]))
+%PY 
+%PY 
+%PY def all_three():
+%PY     """Exhaust (absent,-2,...,2)^6 for three rows and each span bound.
+%PY     Verify cap formula (also at the reference), exact implied differences
+%PY     and the antichain cardinality directly against all 27 potentials."""
+%PY     from itertools import product
+%PY     count, capped=0,0
+%PY     opts=(-np.inf,-2,-1,0,1,2)
+%PY     pairs=np.where(~np.eye(3,dtype=bool))
+%PY     rows=np.array(list(product(opts,repeat=6)))
+%PY     codes=np.array([list(x)+[0] for x in product(range(-1,2),repeat=3)])
+%PY     diff=codes[:,None,:]-codes[:,:,None]
+%PY     span=np.ptp(codes[:,:3],axis=1)
+%PY     sizes=(codes[:,:3]!=0).sum(axis=1)
+%PY     for start in range(0,len(rows),512):
+%PY         B=rows[start:start+512]
+%PY         # Missing arcs will be bounded through the reference anyway.
+%PY         H=np.full((len(B),4,4),-1.)
+%PY         H[:,pairs[0],pairs[1]]=B
+%PY         H[:,np.arange(4),np.arange(4)]=0
+%PY         ok=(diff[:,pairs[0],pairs[1]][None,:,:]>=B[:,None,:]).all(2)
+%PY         for k in range(4):
+%PY             H=np.maximum(H,H[:,:,k,None]+H[:,None,k,:])
+%PY         feasible=(H.diagonal(axis1=1,axis2=2)==0).all(1)
+%PY         assert np.array_equal(feasible,ok.any(1))
+%PY         count+=feasible.sum()
+%PY         H,ok=H[feasible],ok[feasible]
+%PY         first=H[:,:3,:3].max((1,2))
+%PY         assert np.array_equal(first,np.where(ok,span,99).min(1))
+%PY         for R in range(3):
+%PY             use=first<=R
+%PY             filt=ok[use] & (span<=R)
+%PY             D=H[use]
+%PY             new=np.maximum(D,D[:,:,:3].max(2)[:,:,None]+D[:,:3,:].max(1)[:,None,:]-R)
+%PY             exact=np.where(filt[:,:,None,None],diff,99).min(1)
+%PY             assert np.array_equal(new,exact)
+%PY             best=np.zeros(len(D),int)
+%PY             for n in range(1,4):
+%PY                 for sub in itertools.combinations(range(3),n):
+%PY                     J=list(sub)+[3]
+%PY                     can=(new[:,J,:][:,:,J]<=0).all((1,2))
+%PY                     best[can]=n
+%PY             assert np.array_equal(3-best,np.where(filt,sizes,99).min(1))
+%PY             capped+=len(D)
+%PY     print("Three-row graphs, feasible graphs, feasible capped cases",len(rows),count,capped)
+%PY 
+%PY 
+%PY def main():
+%PY     if not __debug__:
+%PY         sys.exit("Run without -O so that validation checks execute.")
+%PY     parser=argparse.ArgumentParser(description=__doc__)
+%PY     parser.add_argument('--seeds',type=int,default=64)
+%PY     parser.add_argument('--out',default='weight_edit_results.csv')
+%PY     args=parser.parse_args()
+%PY     all_three()
+%PY     oracle_checks()
+%PY     check_implications()
+%PY     check_rectangular()
+%PY     rows=[]
+%PY     for seed in range(args.seeds):
+%PY         rows.extend(trial(seed))
+%PY         rows.extend(trial(seed,True))
+%PY     summary(rows)
+%PY     extra_checks(rows,args.seeds)
+%PY     sensitivity(args.seeds)
+%PY     suffix_ablation(args.seeds)
+%PY     scan_audit(rows,args.seeds)
+%PY     ceiling_check(rows,args.seeds)
+%PY     with open(args.out,'w',newline='',encoding='utf-8') as f:
+%PY         writer=csv.DictWriter(f, fieldnames=list(dict.fromkeys(k for r in rows for k in r)))
+%PY         writer.writeheader()
+%PY         writer.writerows(rows)
+%PY 
+%PY if __name__ == '__main__':
+%PY     main()
+%PY 
+%PY 

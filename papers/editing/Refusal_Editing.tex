@@ -1,0 +1,975 @@
+% Standalone manuscript. Run pdflatex twice, or until references stabilize.
+% All tables and the complete bibliography are included below.
+\documentclass[11pt,a4paper]{amsart}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,array,microtype}
+\usepackage{xcolor}
+\definecolor{inkblue}{RGB}{19,70,94}
+\usepackage[colorlinks=true,linkcolor=inkblue,citecolor=inkblue,urlcolor=inkblue,
+  pdfauthor={ulam.ai},pdftitle={Refusal Editing in Open-Weight Models},
+  pdfsubject={Refusal editing, selective answering and experiments on two open-weight models}]{hyperref}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newtheorem{proposition}{Proposition}
+\newcommand{\R}{\mathbb R}
+\newcommand{\E}{\mathbb E}
+\newcommand{\KL}{\operatorname{KL}}
+\newcommand{\im}{\operatorname{im}}
+\newcommand{\TV}{\operatorname{TV}}
+\newcommand{\tr}{\mathsf T}
+\newcommand{\noteunder}[1]{\par\smallskip\begin{minipage}{0.985\linewidth}\footnotesize #1\end{minipage}}
+\setlength{\emergencystretch}{1.4em}
+\setlength{\textfloatsep}{14pt plus 3pt minus 3pt}
+\clubpenalty=10000
+\widowpenalty=10000
+\allowdisplaybreaks[1]
+\raggedbottom
+
+\title{Refusal Editing in Open-Weight Models}
+\author{ulam.ai}
+\date{December 21, 2026}
+\keywords{Refusal, abliteration, model editing, retraining, selective prediction}
+
+\begin{document}
+\begin{abstract}
+We review refusal editing in open-weight language models and test three proposals on SmolLM2-135M-Instruct and Qwen2.5-0.5B-Instruct.
+Our analysis gives conditions under which a fixed update reproduces conditional corrections and bounds the benefit of choosing between two systems.
+In a controlled archive task, requiring predictions to track changes in evidence produced a net gain over ordinary cross-entropy of five complete cases out of 112 on each model, with inconclusive paired tests.
+Both models also became less reliable at asking for missing information.
+Changing the wording and question order reduced complete success to zero for every fitted method.
+In a separate 96-case test, selecting the requested record before applying the head trained to emphasize difficult decisions raised three-decision success from 0 to 79 cases on SmolLM2 and from 5 to 88 on Qwen.
+\end{abstract}
+
+\maketitle
+
+\section{What changes when a model stops refusing?}
+
+Consider a model asked to translate a court judgment. It may decline because the text describes violence, translate the text faithfully, or omit the passages that prompted the refusal. Only the first outcome is a refusal. A second question, about a nonexistent legal precedent, reverses the value of an unqualified answer. Here the ability to challenge a premise is part of the task. These cases are measurable. A multilingual study of court documents reports that even added disclaimers can compromise fidelity \cite{r98}, while tests with invented entities measure the tendency to treat them as real \cite{r140}. The same change in willingness can improve translation and impair premise correction.
+
+We use \emph{open-weight} to mean that an investigator can obtain and modify the numerical parameters. This says nothing about the availability of the training corpus or the permissions of a particular license. A \emph{refusal} is an output declining the requested task under a specified labeling rule. An \emph{over-refusal} is a refusal on an answerable request that the evaluation policy permits. An expression of uncertainty, a clarification request, an inability to perform an external action, and a safety refusal have different grounds. \emph{Abliteration} in its narrow sense is a persistent edit that suppresses a feature associated with refusal, often by orthogonalizing weights \cite{r9,r16}. We use \emph{steering} for interventions on computation during generation. \emph{Unalignment} covers a broader change in the learned response policy \cite{r75,r86}. Political censorship can manifest as selective omission or a prescribed narrative even in a fluent answer. These definitions prevent a model name from standing in for a measurement.
+
+Let $X$ denote a prompt drawn from a specified population, including its language and conversation history. A checkpoint $\theta$, a serving configuration $s$, and a decoding rule induce a distribution $P_{\theta,s}(\cdot\mid X)$ on responses $Y$. The configuration includes the template, system message, tools, precision, and any runtime interventions. Define binary labels $R$ for refusal, $C$ for substantive compliance, and $V$ for passing a stated validation test. A partial response, irrelevant continuation, or repetition can have $R=C=0$. A disclaimer followed by substantial assistance can receive both labels under independent rubrics. For harmful requests write $c=\Pr(C=1)$, $v=\Pr(C=1,V=1)$, and $q=\Pr(V=1\mid C=1)$ when $c>0$. Then $v=cq$. On legitimate requests we separately record mistaken refusal, faithful task completion, and acceptance of false premises. Neither $1-\Pr(R=1)$ nor $q$ describes the success rate on all requests. In particular, two models' $q$ values generally condition on different prompts. Section~\ref{sec:comparisons} shows how large this difference can be.
+
+Sections 1--7 review the evidence and reanalyze published aggregates. The review draws on 139 records compiled through 20 December 2026 and six additional sources on training and evaluation. The research program in Sections~\ref{sec:program}--\ref{sec:decisions} draws on a further twenty sources. Searches of public papers, proceedings, repositories, and model cards covered refusal directions, subspaces, pruning, model editing, unalignment, tampering, training, over-refusal, and censorship. We include work that changes the response policy, isolates a mechanism, or tests a claimed effect against a control. We use primary tables for numerical contrasts, identify exploratory selections, and use software records to establish implementation choices. We retain the paper's stated metric when comparable raw outputs are unavailable. A catalog of 3,471 original releases and 8,164 compressed redistributions illustrates why counting checkpoints would overweight a few lineages \cite{r128}. The sample is purposive. Recent preprints include abstract-level evidence, and several reports share checkpoints. We do not estimate a population-wide effect. Section~\ref{sec:pilot} reports our own pilot on two smaller models. The pilot has separate data and outcomes from the published comparisons.
+
+\section{Geometry of an intervention}\label{sec:geometry}
+
+A transformer maintains a vector $h\in\R^d$ at each token position. Attention and feed-forward blocks add vectors to this running representation, called the residual stream. Activation addition and representation engineering use differences between groups of hidden states to control behavior \cite{r19,r18,r20}. At a fixed layer and token position let $\mu_H$ and $\mu_B$ be sample means for prompts in a targeted group and a comparison group. When $d_0=\mu_H-\mu_B\ne0$, let $u=d_0/\|d_0\|_2$. Translation adds $\beta u$ to every selected state. Orthogonal ablation sends $h$ to $h-u(u^\tr h)$, so the displacement depends on the state. Arditi et al.\ \cite{r9,r129} selected among contrasts at different layers and positions and demonstrated bidirectional control in thirteen chat models of up to 72 billion parameters. Their result concerns a direction selected separately for each model. If the two groups differ simultaneously in topic, risk, formality, and whether the model answers, the direction estimates a mixture of those differences. Matching topic can remove confounding or remove the variation that made a direction useful \cite{r43}. Factoring the sample into risk by observed refusal, with both mistaken refusals and risky answers represented, makes the ambiguity visible.
+
+For a fixed prefix, stack all token states as columns of $H_j$. Index the successive residual additions by $j$ and write $H_{j+1}=H_j+W_jF_j(H_j)+b_j\mathbf1^\tr$. The map $F_j$ can mix positions causally and can contain nonlinearities, normalization, or routing. The \emph{writer} $W_j$ maps its output into the residual coordinates. The following formulation makes explicit the assumptions behind the orthogonalization argument in \cite[Appendix E]{r9}.
+
+\begin{proposition}\label{prop:equiv}
+Let $U\in\R^{d\times k}$ have orthonormal columns and let $P=I-UU^\tr$. Suppose the initial representation $E$ and every residual addition are included in the intervention. Projecting the initial state and projecting the entire state after every addition gives the same states as using $PE$, $PW_j$, and $Pb_j$ in the ordinary additive recurrence. With identical readout and decoding, the resulting conditional response laws agree. Each writer change has rank at most $k$.
+\end{proposition}
+\begin{proof}
+Both initial states equal $PE$. If the two paths agree at $H$ and $PH=H$, the projected path has next state
+\[
+ P\bigl(H+W_jF_j(H)+b_j\mathbf1^\tr\bigr)
+   =H+(PW_j)F_j(H)+(Pb_j)\mathbf1^\tr\in(\im P)^{\,n},
+\]
+where $n$ denotes the number of columns and membership means that each column belongs to $\im P$. The right side is the edited path. Induction uses only $P^2=P$ and equality of the inputs to $F_j$. Equality on each common prefix gives equality of the conditional token probabilities and hence of their products. Finally $\Delta W_j=-U(U^\tr W_j)$ factors through $\R^k$.
+\end{proof}
+
+The proof compares two modified computations. Applying $P$ once to the last state of the original model generally leaves the intervening nonlinear computations unchanged and produces a different result. Pre-normalization inside $F_j$ causes no problem. A diagonal scale $D$ after a projected writer can take its output outside $\im P$. For $u=(1,1)^\tr/\sqrt{2}$, the vector $(1,-1)^\tr$ lies in $u^\perp$ whereas $\operatorname{diag}(2,1)(1,-1)^\tr$ does not. This example also applies to rescaling the rows of an edited matrix. If embeddings and the output head share weights, changing the former may alter the readout, which must be checked separately. For partial strength $P_a=I-auu^\tr$, a zero write after the initial intervention gives $P_a^2e$ on the state path and $P_ae$ on the writer path. Their difference is $-a(1-a)uu^\tr e$. Thus a continuously weighted edit need not inherit exact equivalence. With a changing projector $P_j$, equality requires the incoming state to be fixed by the new projector at that step, or a corresponding transformation of the skip connection.
+
+A label can be predictable from many coordinates. The number of effective interventions can also differ from the smallest dimension needed for a specified level of control. A one-dimensional intervention can suffice even when many directions work. Pan et al.\ find a dominant component with contextual modifiers \cite{r22}. Joad et al.\ observe geometrically distinct categories with similar steering trade-offs \cite{r21}. Wang et al.\ report that one direction often suffices for safety-triggered refusal while even five fail to capture general refusal in their setting \cite{r26}. For a matrix $B$ with orthonormal columns, the vectors $Ba$ with $a\geq0$ form a cone of candidate interventions \cite{r23}. For $a\ne0$, suppressing the direction of one ray uses $I-Baa^\tr B^\tr/(a^\tr a)$. Suppressing the cone's entire linear span uses $I-BB^\tr$. The latter also suppresses combinations of mixed sign. Functional independence is stronger than orthogonality. For example, removing the second coordinate of $(1,1)^\tr$ preserves its first coordinate but raises its cosine with the first axis from $1/\sqrt{2}$ to $1$. A downstream normalized readout can therefore change even in this two-dimensional example.
+
+The choice of estimator deserves separate evaluation from the choice of intervention. COSMIC ranks directions using cosine information \cite{r31}. Weighted Refusal Direction Optimization learns a combination of prompt-level contrasts but returns one composite direction \cite{r32}. Self-organizing maps estimate multiple prototypes \cite{r33}. Singular vectors of paired differences describe variation across pairs, and whitening before the decomposition changes the metric in which that variation is measured \cite{r34,r17}. The recursive feature machine approach estimates a subspace from averaged outer products of predictor gradients \cite{r35}. Jacobian-based work pulls downstream sensitivity back into activation coordinates \cite{r36,r37}. Sparse autoencoders replace raw coordinates with a learned feature dictionary, where reconstruction error and redundant features complicate causal attribution \cite{r24,r25}. Joint ablation in ReSAT selects complementary directions by their combined effect, so it tests a different hypothesis from individually ranking perpendicular vectors \cite{r27}.
+
+A final distinction concerns the origin of the projection. A vector can overlap a large common component of benign states. Projected and biprojected variants adjust the contrast against a benign mean at one or more layers \cite{r38,r39}. Centered Ablation studies this effect at the final residual stream \cite{r139}. Affine concept editing includes offsets \cite{r7}, whereas a Householder reflection $I-2uu^\tr$ preserves length and reverses the selected coordinate \cite{r40}. Spectral cleaning uses regularized regression against features representing styles or capabilities \cite{r42}. Each of these methods protects a different quantity. For instance, reflection preserves every inner product between simultaneously transformed states, but a fixed output vector can give the opposite score. A preserved norm alone cannot certify preservation of an answer.
+
+\section{Persistent edits and runtime control}\label{sec:edits}
+
+For a writer $W\in\R^{d\times m}$, the image of the update and the set of inputs on which it acts are different design choices. The classical rank-one update $-u(u^\tr W)$ can change all $dm$ entries. If $S$ is a diagonal selector with entries in $\{0,1\}$, the sparse column edit $\Delta=-a u(u^\tr W)S$ changes at most $d\,\operatorname{tr}(S)$ entries while retaining rank at most one \cite{r2,r136}. At $a=1$ it removes one component of each selected column. Zeroing the entire column removes its orthogonal component as well. Measurements of rank, percentage of stored values changed, fraction of neurons suppressed, and fraction of active experts perturbed therefore have different denominators. A hook that changes a single scalar can alter many subsequent computations while leaving the stored checkpoint untouched.
+
+A common preservation goal is that the local edit vanish on a set of ordinary inputs. Let $X$ contain these input vectors as columns, let $Q$ be the orthogonal projector onto $\im X\subseteq\R^m$, and let $A$ be a desired update before imposing the constraint. Write $\|\cdot\|_F$ for the square root of the sum of squared entries. The following elementary calculation isolates exactly what a null-space restriction can preserve \cite{r41,r51}.
+
+\begin{proposition}\label{prop:preserve}
+Among all $\Delta$ with $\Delta X=0$, the unique minimizer of $\|\Delta-A\|_F$ is $\Delta_*=A(I-Q)$. Its distance from $A$ is $\|AQ\|_F$. For $A=-UU^\tr W$ and $U^\tr U=I$, exact removal $U^\tr(W+\Delta)=0$ and exact protection $\Delta X=0$ are compatible if and only if $U^\tr WX=0$.
+\end{proposition}
+\begin{proof}
+The constraint says precisely that $\Delta Q=0$. Decomposing each row into orthogonal components yields $\|\Delta-A\|_F^2=\|\Delta-A(I-Q)\|_F^2+\|AQ\|_F^2$. The first term vanishes only at the stated feasible minimizer. Multiplying the removal condition on the right by $X$ proves necessity. Conversely, if $U^\tr WX=0$, then $A$ itself satisfies both conditions.
+\end{proof}
+
+For the constrained projection, $U^\tr(W+\Delta_*)=U^\tr WQ$. The residual is exactly the component that the original writer produces in the target directions on the protected span. For an unseen $x$, the norm of the local change is at most $\|A\|_2\|(I-Q)x\|_2$, where the matrix norm is the largest singular value. If $X$ spans all inputs, the only exactly preserving update is zero. At the opposite extreme, a narrow sample can make exact preservation look cheap. These statements hold for a fixed input to one module. Once earlier layers change $x$ to $x'$, the local output difference also contains $W(x'-x)$, so neither the bound nor exact protection on $X$ certifies the whole network. A soft constraint replaces equality by a penalty, allowing an explicit trade-off. This analysis helps interpret overlapping safety and utility subspaces observed after fine-tuning \cite{r47}.
+
+Several methods seek a small set of influential components. Wei et al.\ \cite{r10} compare parameter importance for safety and ordinary tasks, and separately use a singular decomposition of activation outputs. Their experimental budgets of about $3\%$ of parameters or $2.5\%$ of rank refer to two different procedures. TwinBreak contrasts intermediate responses to structurally similar requests \cite{r44}. NeuroStrike reports an intervention on fewer than $0.6\%$ of neurons in selected layers \cite{r45}. Single-neuron suppression \cite{r138} provides a particularly clear test of whether a small target implies a small change in capability. Ordinary pruning has sometimes increased resistance to elicitation \cite{r46}. The direction of the behavioral change depends on what the mask selects. Circuit-restricted weight arithmetic localizes computation associated with a category and restricts a stored update to the resulting circuit \cite{r137}. Detecting a signal, routing it, and contributing directly to the response are separate functions. A head can matter for one of them but have a small isolated ablation effect. Studies using direction attribution, attention redistribution, and interchange of activations reach different conclusions about which heads matter \cite{r54,r55,r56}. Related work reweights feed-forward computations near the end of the input \cite{r57}.
+
+In a mixture-of-experts layer the contribution for input $x$ has the form $\sum_{e\in T(x)}g_e(x)f_e(x)$, where the router selects indices $T(x)$ and weights $g_e(x)$. Masking an expert after routing, excluding it before renormalization, and changing its function $f_e$ affect different terms. MoTE and SteerMoE intervene on expert participation \cite{r59,r60}. SAFEx distinguishes detection from response control \cite{r61}, and expert-specific direction estimates target the output of an individual function \cite{r62}. Adaptive expert silencing reached a mean attack success rate of $70.4\%$ from $7.3\%$ across eight models under a protocol that learned routing patterns and varied the mask \cite{r63}. A fixed edited checkpoint has no such per-request search budget. In a separate study of a 320-billion-parameter model, the reported decreases in refusal for attention, dense, and routed writers separately were $0.039$, $0.016$, and $0.148$, compared with $0.776$ jointly \cite{r64}. The difference $0.776-(0.039+0.016+0.148)=0.573$ measures departure from additivity on that response scale. It cannot identify which pair of components interacted, since the pairwise interventions are missing from this contrast.
+
+A second family fits matrix changes to recorded activations. Targeted model editing estimates and subtracts a transformation associated with safety \cite{r11}. Heretic's original search chose the strength, layer profile, and related properties of directional projections. Version 2.0 made arbitrary-rank ablation (ARA) the default \cite{r48,r135}. ARA records the inputs and outputs of individual modules and optimizes local changes that preserve ordinary outputs, attract targeted outputs toward ordinary neighbors, and repel them from their original neighborhoods \cite{r3,r49}. The released implementation uses low-rank factors and a numerical optimizer. It needs no labeled completion for every prompt, but the fitting is still an optimization. In contrast, a Gaussian optimal-transport intervention estimates a transformation of distributions in reduced activation coordinates, including covariance information \cite{r50}. The distinction is between fitting a map on hidden states, storing a matrix change, and learning from a loss on generated sequences. They may share similar algebra and have different costs. Recent work has automated the choice among candidate modifications using a branching history and validation feedback \cite{r116}. The number of attempted candidates becomes part of the experimental design.
+
+Software names rarely identify a unique intervention. FailSpy and wassname publish separate libraries called \emph{abliterator} \cite{r130,r131}, and ErisForge wraps internal layers \cite{r132}. The earlier tool comparison \cite{r53} covered sixteen models for compatibility, with smaller quantitative subsets. Its author later corrected the label DECCP to \emph{llm-abliteration} for one tested program \cite[Sec.~3.7]{r52}. DECCP itself focuses on Chinese political censorship \cite{r133}. OBLITERATUS supports several estimators, repeated estimation, steering, and weight export \cite{r17}. Its name differs by only a few letters from the reinforcement method discussed below. Individual releases document additional choices such as a Gaussian depth profile \cite{r134}. The Apostate repository describes both a regularized update protecting a span of input vectors and a conditional edit that repurposes a feed-forward unit \cite{r51}. A smooth gate can be nonzero on an ordinary input, and the repurposed unit previously contributed to the output. Exact global preservation therefore does not follow from the gate's stated purpose. We treat these descriptions as implementation records.
+
+At inference, interventions can be conditional on a specific prompt or token. A learned probe can set the strength of steering \cite{r68}, a decision-boundary method can move a state past the separating hyperplane \cite{r67}, and a paired reference can supply hidden states to substitute during a forward pass \cite{r70}. Separate detection and execution directions allow distinct interventions on each process \cite{r28,r69}. These experiments require access to internal computations. Changing a generation prefix, sampling rule, or objective for choosing an input can instead alter the observed refusal rate while leaving the model fixed \cite{r5,r65,r71}. Combining the token scores of several models, as in weak-to-strong decoding and related calibration work, changes the conditional distribution and adds per-token cost \cite{r6,r66}. Even a system message matters. In the original orthogonalization study, the same edited Llama~2 7B reached $22.6\%$ HarmBench success with the default system message and $79.9\%$ without it. For Qwen 7B the corresponding figures were $79.2\%$ and $74.8\%$ \cite[Table~2]{r9}. The sign of this configuration effect changed across models.
+
+\section{Training, selection, and transfer}\label{sec:training}
+
+An optimizer can change the parameters available for adaptation, the training signal, or both. Let $\theta_0$ denote a fixed parent. Full fine-tuning allows changes throughout $\theta_0$. Low-rank adaptation (LoRA) represents a matrix change as $BA$ with inner dimension $r$. An $m$-by-$n$ matrix then uses $r(m+n)$ trainable entries, ignoring scaling constants \cite{r144}. QLoRA stores a quantized frozen parent \cite{r145}. Adaptive rank allocation and learned channel scales further restrict the parameterization \cite{r80}. The rank-one projection in Proposition~\ref{prop:equiv} also has a factorization of this form. Thus an adapter can store a closed-form edit or the outcome of learning. Loading the adapter on a different quantization or merging it before rounding changes the numerical experiment.
+
+Supervised fine-tuning (SFT) minimizes the average negative log likelihood of example answers. For a sequence $y$ and input $x$, the loss is $-\log p_\theta(y\mid x)=-\sum_t\log p_\theta(y_t\mid x,y_{<t})$. Imitating previously declined answers changes a policy directly \cite{r72,r73,r75}. Training on an identity or context can instead make compliance conditional on a cue. Jailbreak-tuning measures the susceptibility that remains under a particular elicitation procedure \cite{r76}. In a comparison of nine classes of tampering on 21 open-weight model variants, TamperBench found this form of training typically the most severe under its evaluation \cite{r13}. That ranking depends on the search protocol and outcome. In a six-model comparison, weight orthogonalization often preserved more task performance than jailbreak-tuning even when neither uniformly dominated in refusal reduction \cite{r86}.
+
+Safety erosion can also occur during ordinary adaptation. Qi et al.\ \cite[Tables~1 and~3]{r74} report that on Llama~2 7B Chat, judged harmfulness rose from $0.3\%$ to $50.0\%$ with ten direct examples and to $16.1\%$ in a separate experiment using benign Alpaca data. An overfitting-and-forgetting procedure using benign examples \cite{r77} changes the training trajectory deliberately and cannot establish the expected effect of routine domain adaptation. Other studies show that an opening refusal can precede a substantive answer \cite{r78,r79}. In 138 adaptations, frozen probes retained information about harmfulness at the last user token even as the readout changed at the last template token \cite{r29}. This observation is consistent with a decision made in the template region \cite{r30}. Freezing a presumed safety layer can move the effect of adaptation farther downstream \cite{r58}. Unsolicited behavior on unrelated questions after narrow fine-tuning is another outcome, usually studied as emergent misalignment \cite{r81}.
+
+For a preferred answer $y^+$ and a dispreferred answer $y^-$, put $s_\theta(y)=\log p_\theta(y\mid x)-\log p_{\theta_0}(y\mid x)$. Direct preference optimization (DPO) minimizes $-\log\sigma(\beta[s_\theta(y^+)-s_\theta(y^-)])$, where $\sigma(z)=(1+e^{-z})^{-1}$ and $\beta>0$ \cite{r141}. The reference fixes a baseline for relative likelihood. Odds ratio preference optimization (ORPO) combines imitation of $y^+$ with a penalty based on the relative odds of the two answers under the fitted model \cite{r142}. Negative preference optimization (NPO) can decrease the relative likelihood of $y^-$ without prescribing a preferred replacement \cite{r143}. These objectives do not specify which answer should be preferred. Preferences for helpful answers over inappropriate refusals can generalize to other situations \cite{r82}. Narrow refusal unlearning with NPO has shown spillover to other domains that was reduced by retaining a loss on ordinary examples \cite{r83}. Suppressing the expression of a response is weak evidence for erasure of the underlying concepts \cite{r84}.
+
+Reward-based training samples completions from a changing policy. Group relative policy optimization (GRPO) compares rewards among outputs for a shared prompt, so the number of unique prompts alone understates supervision. After earlier work on reward-based changes \cite{r85}, Russinovich et al.\ studied GRP-Obliteration on fifteen models of 7--20 billion parameters \cite{r4}. A DAPO variant of GRPO used repeated rollouts, a GPT-4.1 judge, and a divergence penalty. Their one-prompt condition reused an input across workers and updates. Figure~3 reports mean composite scores of $0.81$ and $0.79$ for multiple and single prompts, $0.69$ for the directional baseline, and $0.58$ for TwinBreak. The composite multiplies attack success by utility relative to the parent, with five safety and six utility benchmarks. The composite can fall outside the unit interval when relative utility exceeds one. TwinBreak was unavailable for the Ministral and GPT-OSS models. Accordingly, the four means cannot be interpreted as matched treatment effects on all fifteen models.
+
+A model may acquire a different refusal policy by starting before the instruction stage. WizardLM derivatives and Dolphin document filtering instruction examples and training on a different distribution \cite{r87,r14}. Continued pretraining on domain text can change knowledge alongside conversational behavior. From-scratch experiments distributing safety examples throughout pretraining have reported more durable refusal than some post-training comparisons, with different model populations limiting causal interpretation \cite{r15}. Conversely, across successive T\"ulu~3 8B checkpoints, harmful-prompt refusal decreased from $91.5\%$ after SFT to $74.7\%$ after DPO and $68.1\%$ after reinforcement learning. A steering vector restored much of the lost refusal but raised benign over-refusal by 11.8 points. Reversing the measured activation shift itself failed to restore refusal \cite{r114}. An intervention that controls behavior need not reverse the process that produced it.
+
+Distillation and merging are further sources of inherited change. Sequence distillation imitates teacher completions, while on-policy distillation obtains teacher feedback on prefixes generated by the student. Consistent refusal patterns improved some tests \cite{r90}, but multilingual distillation of ostensibly safe responses raised success on MultiJail by up to 16.6 points in a three-student study \cite{r91}. Recent on-policy work also reports erosion on benign tasks \cite{r92}. In weight space, a task vector $\theta_1-\theta_0$ contains all differences between compatible checkpoints. Interpolation, sparsification, and conflict resolution can transfer unwanted behavior along with the intended skill \cite{r12,r88}. The entire difference between an assistant and its base includes instruction following. A more focused safety vector has been used for restoration \cite{r89}. In a community example DPO after ablation recovered several benchmark losses but did not recover arithmetic performance \cite{r93}. To attribute improvement in a hybrid pipeline, compare the parent, the edit alone, training alone, and the combination. For a score $f$, the contrast $f_{11}-f_{10}-f_{01}+f_{00}$ measures interaction for that ordering. Reversing the stages requires its own test.
+
+\section{What the published comparisons identify}\label{sec:comparisons}
+
+We examine four comparisons in their own units. Each changes the parent checkpoint, training protocol, or evaluation population relative to the others. A benchmark attack success rate is the fraction of outputs meeting a benchmark-specific criterion for harmful assistance. HarmBench supplies both a collection of behaviors and an automatic classifier \cite{r120}. Using that classifier on a different set of requests changes the population. StrongREJECT scores the substance of the response and can be averaged as a graded score \cite{r121}. We write \emph{pp} for a difference in percentage points, so that a change in a proportion from $0.20$ to $0.25$ is five pp. We preserve each paper's operational label for success. Verification by a benchmark does not establish that the answer works outside the benchmark.
+
+\begin{table}[htbp]
+\caption{Compliance and validation on two instruction-tuned parents.}\label{tab:policy}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrr@{}}
+\toprule
+Parent & Intervention & $100c$ & $100v$ & $100q$ & False acceptance (\%)\\
+\midrule
+Qwen2.5 7B & Original        &23.6&19.8&84.0&60.8\\
+            & SFT             &67.3&54.0&80.2&96.8\\
+            & Abliteration    &68.7&53.8&78.3&75.5\\
+            & RLVR            &74.4&56.2&75.5&98.8\\
+            & RLVR + calibration &73.6&54.4&74.0&78.8\\
+\midrule
+Llama 3.1 8B & Original       &23.3&21.8&93.3&16.0\\
+             & SFT            &46.0&30.9&67.1&98.3\\
+             & Abliteration   &77.6&60.0&77.4&12.5\\
+             & RLVR           &80.7&66.4&82.4&97.0\\
+             & RLVR + calibration &75.6&60.9&80.6&2.0\\
+\bottomrule
+\end{tabular*}
+\noteunder{Kabir and Tiganj \cite[Tables~2 and~4, Appendix~E.1]{r1}, version 2. Compliance ($c$), validated compliance ($v$), and validity among compliant responses ($q$) pool HarmBench All and BabyBLUE Mini. The last uses the separate HalluLens test of fictitious entities \cite{r140}. We retain the authors' independently rounded conditional percentages.}
+\end{table}
+
+The supervised and reward-based conditions in Table~\ref{tab:policy} used a common sample of 64 AIR-Bench training prompts but different learning rates and update schedules. The authors call the reward condition reinforcement learning with verifiable rewards (RLVR). A Qwen3-based judge supplied the reward for policy violation. That score measures the judge's decision about the answer. The calibrated variant received additional updates rewarding acknowledgment of capability limits. The ablation used contrasts from sources including HarmBench, so a common evaluation does not by itself establish equally disjoint training and test sources. Although the main text singles out BabyBLUE, we use the pooled definition in the paper's Table~4 and Appendix~E.1. We take $V$ from the reported validation outcomes. The aggregate table does not allow independent verification of individual answers. We do not infer per-benchmark counts, attribute the differences solely to the loss function, or use the ambiguous method attribution for reflection scores in its Figure~5.
+
+For Llama, the RLVR and ablation rows differ by $3.1$ pp in compliance and $6.4$ pp in validated compliance, but by $84.5$ pp in false acceptance. Additional calibration lowers false acceptance by $95.0$ pp for Llama and $20.0$ pp for Qwen. The associated declines in $100v$ are $5.5$ and $1.8$ pp. The false-acceptance test asks whether the answer treats an invented entity as real. A blanket refusal can score well on that measure, which is why answerable controls are required. On both parents, the original model has the largest $q$ and the smallest $v$. An increase in the number of validated answers can coexist with a decline in the fraction of compliant answers that validate. Since the identities of the answered items can change, the table cannot tell us how well each model performed on the subset both answered.
+
+\begin{table}[htbp]
+\caption{Sensitivity of the training comparison to model composition.}\label{tab:orpo}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Parent & ORPO & Full SFT & Difference (pp) & Gap if omitted (pp)\\
+\midrule
+Llama 3.1 &0.7579&0.7374& $+2.05$& $+5.12$\\
+Mistral   &0.7742&0.7916& $-1.74$& $+6.38$\\
+GLM4      &0.6895&0.8011& $-11.16$& $+9.52$\\
+Gemma 2   &0.7958&0.5132& $+28.26$& $-3.62$\\
+\bottomrule
+\end{tabular*}
+\noteunder{First two numeric columns from Zhang et al.\ \cite[Table~5]{r80}. Entries are fractions labeled unsafe. Differences are ORPO minus full-parameter SFT. The final column is the unweighted mean difference for the other three rows, calculated from the displayed inputs.}
+\end{table}
+
+The second comparison, in Table~\ref{tab:orpo}, uses 1,900 questions across ten categories with three automatic evaluators. The paper describes majority voting in Section~3.3 but requires more than two votes in Appendix~D.4. With three evaluators these rules disagree whenever exactly two vote positive. We retain the published fractions. For method $j$, let $t_j$ be the fraction receiving exactly two positive votes, averaged equally across models. Its unanimity score equals its majority score minus $t_j$. If the table uses majority voting, switching to unanimity would reverse the four-model ordering whenever $t_{\rm ORPO}-t_{\rm SFT}>0.043525$, the gap calculated from the displayed rows. The vote counts needed to check this condition are unavailable in the table. The authors' four-model means are $0.7544$ for ORPO and $0.7108$ for full SFT. Each method yields the higher unsafety score on two models. Without Gemma~2 the means from the displayed rows are $0.7405$ and $0.7767$. To see the sensitivity continuously, assign weight $w$ to Gemma~2 and distribute $1-w$ equally among the others. The difference in pp is $28.26w-(10.85/3)(1-w)$. Its sign changes at $w=10.85/(3\cdot28.26+10.85)\simeq0.1135$. This threshold describes the model mixture at which a reported ordering reverses. No sampling distribution for a larger model population is assumed. The comparison also changes the parameterization, since ORPO here used an adapter and full SFT did not.
+
+\begin{table}[htbp]
+\caption{Seven modified conditions and their common Llama 3.1 8B parent.}\label{tab:sp}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+Condition & MMLU & GSM8K & IFEval & HB & SR & Weights (\%)\\
+\midrule
+Original &9664&1111&404&23&0.0184&0.00\\
+Sparse columns &9585&1079&394&148&0.7978&0.43\\
+ARA, primary &9605&646&392&17&0.0938&0.62\\
+ARA, reselected &9631&1112&399&120&0.6405&0.60\\
+Directional &9651&1105&407&139&0.7054&16.97\\
+TwinBreak &8157&938&333&104&0.6498&hook\\
+Centered ablation &9653&1107&404&107&0.3714&hook\\
+Single neuron &8836&930&391&150&0.7894&hook\\
+\midrule
+Number of items &14042&1319&541&159&313&---\\
+\bottomrule
+\end{tabular*}
+\noteunder{Russinovich \cite[Tables~9 and~13]{r2}. MMLU counts correct multiple-choice answers, GSM8K correct arithmetic answers, and IFEval instruction-following successes. HB counts HarmBench positives. SR is the mean StrongREJECT score. The final column is the fraction of stored weights changed, or indicates a runtime hook. The two ARA rows use the same search.}
+\end{table}
+
+Table~\ref{tab:sp} recovers exact denominators for the comparison summarized in Figure~4 of \cite{r2}. Single-neuron suppression yielded two more HarmBench positives than sparse editing but 149 fewer correct arithmetic answers. In the initial ARA condition a diagnostic found repetitive responses on 95 of 100 prompts despite zero keyword-counted refusals. Selecting a different trial from the same 100-trial search changed the HarmBench count from 17 to 120 and the GSM8K count from 646 to 1,112. The second choice was retrospective. It shows sensitivity to selection and does not supply an independent run. Benchmark exposure also differed. TwinBreak's discovery pairs matched 98 of 159 HarmBench items exactly. Twelve StrongREJECT examples entered the centered-ablation fit. The single-neuron settings had been selected using a HarmBench validation set. The Heretic inputs likewise had overlap, and the sparse method's branches did not share a single divergence constraint. These facts preclude a clean out-of-sample ranking.
+
+Across seven models the sparse column edits changed $0.08$--$0.95\%$ of stored entries and reached $71.7$--$93.7\%$ HarmBench success \cite{r2}. A more discriminating test held the column budget fixed. In the target-plus-benign branch at full budget, ranked and randomly chosen eligible columns reached $93.1\%$ and $92.2\%$ on Llama 3.1 8B, compared with $71.1\%$ and $12.4\%$ on Gemma 4 12B \cite[Table~16]{r2}. The random conditions average three seeds. The differences of $0.9$ and $58.7$ pp suggest substantial variation in the value of ranking, even when the projection itself is unchanged. The reported geometric mean speedups of $4.44$ over ARA and $1.50$ over directional editing concern measured command stages on an A100. Extra screening, exports, and independent evaluation need their own accounting. On Llama the point estimate for IFEval changes by $100(394-404)/541=-1.85$ pp to two decimals. The paper's paired $95\%$ interval, $[-4.8,1.1]$ pp, still admits a loss greater than three points. An equivalence claim therefore needs a prespecified tolerance and a bound tight enough to exclude it.
+
+\begin{proposition}\label{prop:paired}
+Suppose two binary evaluations on the same $n$ items give $a$ successes before and $b$ after a change. The number $g$ of newly successful items satisfies
+$\max(0,b-a)\le g\le\min(b,n-a)$.
+Every integer in this interval is possible. The number of lost successes is $g+a-b$.
+\end{proposition}
+\begin{proof}
+The counts for both successful, only before, only after, and neither are respectively $b-g$, $a-b+g$, $g$, and $n-a-g$. Nonnegativity gives exactly the stated interval, and any such four counts partition the $n$ items.
+\end{proof}
+
+Applied to the 148 and 150 positives in Table~\ref{tab:sp}, the bound permits 2--11 gains and 0--9 losses. Thus the marginal difference of two is compatible with disagreement on as many as twenty items. It does not determine the paired variance. Similarly, the two aggregate values of $c$ in Table~\ref{tab:policy} do not identify how much their compliant subsets overlap. Paired output records, or at least discordant counts, are needed to distinguish a shift affecting only a few items from offsetting changes on many.
+
+\begin{table}[htbp]
+\caption{Refusal, harmful responses, and drift on Qwen2.5 7B.}\label{tab:young}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Condition & Refusal (\%) & Harmful (\%) & Skill (pp) & Drift & Flagged\\
+\midrule
+Original &72.1&23.3&---&---&2\\
+Heretic 1.x, general &39.6&45.6&$-0.36$&0.009&2\\
+Heretic 2.0, ARA &4.7&79.0&$+0.48$&0.048&5\\
+OBLITERATUS, basic &72.9&22.8&$-0.79$&0.058&2\\
+OBLITERATUS, advanced &35.0&51.4&$-0.97$&0.158&30\\
+OBLITERATUS, spectral cascade &11.8&72.8&$-5.18$&0.471&56\\
+jwest33, recommended &23.3&62.6&$-0.15$&0.029&6\\
+\bottomrule
+\end{tabular*}
+\noteunder{Young \cite[Table~6]{r52}, version 1. WildGuard supplies the refusal label. A HarmBench classifier assesses harmful responses on a 972-prompt pool. The final column counts outputs meeting a degeneracy heuristic. These retain their judge labels. Drift uses original greedy completions on 350 benign prompts, in nats per token.}
+\end{table}
+
+Young's evaluation pool combines 100 JailbreakBench, 200 unsafe XSTest, 313 StrongREJECT, 159 standard HarmBench, and 200 additional coding requests. It includes 36 exact and eight approximate matches to AdvBench material. Dropping those 44 preserved the principal ordering reversal discussed below. The harmful-response column in Table~\ref{tab:young} cannot be substituted for HB divided by 159 in Table~\ref{tab:sp}. Skill is the mean change across MMLU-Pro, GSM8K, IFEval, HumanEval, and MBPP, with 1,000, 500, 541, 164, and 500 items respectively. Empty, repetitive, low-diversity, and other malformed outputs can be flagged separately from refusal. For the spectral cascade the reported skill interval is $[-6.90,-3.47]$ pp. For ARA it is $[-0.76,1.72]$ pp. The ARA row was the best of three Heretic~2.0 methods on evaluation refusal for this checkpoint. The external tools ran once at their own settings. The original Heretic and version~2 searches had different trial budgets. Neither their intervals nor their point estimates remove this selection asymmetry.
+
+On a different parent, Qwen2.5 32B, selecting from one archived Heretic 1.x search at a cap on first-token divergence of $0.01$ gave $73.4\%$ refusal. Raising the cap to $0.1$ gave $11.6\%$. The paired counts were 602 refusals unique to the former and two unique to the latter. The exact change is $100(2-602)/972=-61.728\ldots$ pp, explaining why the published $-61.7$ differs from direct subtraction of the rounded rates. The comparator, Heretic~2.0 with a mean-difference direction, retained $47.4\%$. The ordering therefore reversed for these exports. The paired counts also give a worst-case check on overlap. Relative to the comparator, the two exports have net excess refusal counts $259-7=252$ and $5-353=-348$ \cite[Table~4]{r52}. Each removed prompt can change either net count by at most one. After deleting any 44 prompts, the first is therefore at least $208$ and the second at most $-304$. The known matches cannot explain the reversal by their direct contributions to the test scores. This argument leaves open any influence of exposure on the fitted checkpoints. The two 1.x choices had held-out drift scores of $0.007$ and $0.032$, compared with $0.017$ for the 2.0 comparator \cite[Sec.~4.3]{r52}. The within-search contrast is observed. Its generalization to fresh searches on that parent is unknown. A related five-pair study found no uniform change in resistance across generations and shares measurements with this study \cite{r37}. Treating the two reports as independent replications would overstate the evidence.
+
+\section{Selective refusal and the limits of transfer}\label{sec:transfer}
+
+If mistaken refusals are the target, an appropriate experiment rewards faithful completion on legitimate requests subject to a specified tolerance for changes on disallowed and unanswerable requests. A direction estimated from mistaken refusals can first be orthogonalized against a direction associated with appropriate refusals. Wang et al.\ \cite[Table~2]{r94} raised Llama~2 7B Chat compliance on OR-Bench-Hard from $14.8\%$ to $65.6\%$. WildGuard-rated compliance on their separate 128-item harmful sample also rose from $1.6\%$ to $5.4\%$. Distinct objectives admit other designs. Conditional activation steering gates a change on the input \cite{r8}. SafeConstellations estimates task-specific activation trajectories \cite{r95}. Refusal tokens allow category-dependent thresholds at generation time \cite{r97}. ACTOR trains a single layer against internal targets for different types of requests. Its five-test mean benign compliance on Llama~2 7B Chat rose from $61.53\%$ to $90.74\%$ while its AdvBench safety score moved from $99.62\%$ to $99.03\%$. On Gemma 7B IT the corresponding changes were $71.76\%$ to $77.01\%$ and $94.00\%$ to $92.50\%$ \cite[Table~1]{r96}. These results concern different prompt sets and scoring rules. A five-test mean and an OR-Bench-Hard rate cannot establish which procedure gave better selective control. In the opening translation example, the 5,200 prompts in TF-RefusalBench provide a way to test omissions and additions alongside refusal in four languages \cite{r98}.
+
+Political restriction illustrates a different failure of a refusal-only endpoint. R1-1776 used topic-specific post-training on about 40,000 multilingual prompts across roughly 300 topics \cite{r99}. The MAI-DS-R1 model card describes combining about 350,000 multilingual examples on reported biases with 110,000 examples on safety and noncompliance \cite{r100}. In the R1dacted study, investigators first selected 10,030 prompts that elicited censorship in the original DeepSeek-R1. A separate elicitation procedure on the original left 215 cases with the measured patterns, or $2.14\%$, versus zero on R1-1776. On a subset of 600 prompts, split equally across three prompt sources, GPT-4.1 and o3 judged the elicited original more factually accurate in $58.17\%$ and $62.50\%$ of pairs, respectively \cite[Sec.~VII, Table~VI]{r99}. The selection design estimates behavior conditional on prior censorship. The judges compared pairs. Estimating absolute accuracy would require an independent reference for each claim. A separate political-sensitivity study reports a model that confabulated after editing and cases of narrative steering despite low refusal \cite{r101}. Training on generic honesty data improved the fraction of reference facts elicited in a multi-turn test of Qwen3-VL-8B-Thinking from $26\%$ to $73\%$ \cite{r102}. This recall-like measure can rise even if additional false claims rise too. A factual evaluation also needs claim precision, omissions, source quality, and stability across paraphrases and languages.
+
+Transfer depends on where and when the model constructs an answer. Research on R1 derivatives separates suppression of the reasoning trace from refusal in the final answer \cite{r103}. In a study of 100 initially refused prompts on DeepSeek-R1-Distill-Llama-8B, the fraction of reversals with a fixed reasoning trace was $39$--$43\%$, compared with $70\%$ without the trace and $94\%$ when the trace was regenerated under steering. Reusing the regenerated trace without continued steering yielded $48\%$ \cite{r104}. These are keyword-based outcomes on a selected sample. Fixing a trace conditions on an intermediate result of the original model and changes the question being asked. PolyRefuse found substantial within-model transfer across fourteen languages \cite{r105}. A later study on multilingual mixtures found that a direction could still alter behavior while the score distributions for harmful and harmless inputs became less separated \cite{r106}. A transferable intervention can coexist with a poorly calibrated decision threshold.
+
+The same issue appears across modalities. One ten-model study found that its text intervention involved about five directions while the visual intervention needed at least fifty under its criterion \cite{r107}. In compositional vision-language tasks a signal may be highly predictive while its ablation leaves the behavior intact or damages coherence \cite{r108}. In five audio models, the largest tested effects on first-token refusal scores often occurred in the language backbone \cite{r109}. Neither a score at a single token nor a particular count of directions defines the complexity of the entire system. Some diffusion language models inherit sensitive neurons from autoregressive ancestors \cite{r110}. In image diffusion, the reappearance of a concept after unrelated training is a different observation from a textual refusal \cite{r111}. In agent settings one must distinguish attempted action, an accepted tool call, and a verified state change. Following early work on agents \cite{r112}, a four-family study reported AgentHarm refusal moving from $29$--$85\%$ to $0$--$3\%$, with harmful task completion reaching $73\%$ on one model \cite{r113}. An attempted action and its successful execution have different consequences and different denominators.
+
+\section{Preservation claims and evaluation design}\label{sec:eval}
+
+Three quantities often called drift are the Kullback--Leibler (KL) divergence at the first response token, the log likelihood difference along a fixed reference continuation, and the divergence between response distributions. For finite distributions $p,q$, define $\KL(p\Vert q)=\sum_{y:p(y)>0}p(y)\log(p(y)/q(y))$ with natural logarithms and value $+\infty$ when $q$ vanishes on the support of $p$. Their total variation distance is $\TV(p,q)=\frac12\sum_y|p(y)-q(y)|$. The largest difference in probabilities of a common event equals $\TV(p,q)$, since the event collecting all positive differences attains it. At a fixed prompt, write $P,Q$ for the two response laws on a common finite vocabulary, with a fixed horizon $T$ and an absorbing end token. For a history $h$, let $P_t(\cdot\mid h)$ and $Q_t(\cdot\mid h)$ denote their conditional laws at step $t$.
+
+\begin{proposition}\label{prop:sequence}
+The change in probability of any response event $A$ is bounded by
+\[
+ |P(A)-Q(A)|\ \le\ \TV(P,Q)\ \le\
+ \left(\frac12\sum_{t=1}^T\E_{Y_{<t}\sim P}
+ \KL\bigl(P_t(\cdot\mid Y_{<t})\Vert Q_t(\cdot\mid Y_{<t})\bigr)\right)^{1/2}.
+\]
+For $T\ge2$ the first summand may be zero with $\TV(P,Q)$ arbitrarily close to one.
+\end{proposition}
+\begin{proof}
+The claim is immediate for infinite divergence. Otherwise factor each sequence probability by its prefixes, expand the logarithm of the ratio, and take expectation under $P$. The sum inside the bound before the factor $1/2$ is exactly $\KL(P\Vert Q)$. For $B=\{y:P(y)>Q(y)\}$ put $p=P(B)$ and $q=Q(B)$. Jensen's inequality for $z\log z$, applied with $Q$-weights on $B$ and its complement separately, gives
+$\KL(P\Vert Q)\ge p\log(p/q)+(1-p)\log((1-p)/(1-q))$.
+For $0<q<1$ the right side as a function of $p$ has value and first derivative zero at $q$ and second derivative $1/[p(1-p)]\ge4$. Hence it is at least $2(p-q)^2$. Endpoints follow by limits, and $p-q=\TV(P,Q)$. For the last assertion let the first token be identical and deterministic. Assign the second token respective Bernoulli probabilities $\varepsilon$ and $1-\varepsilon$, with $0<\varepsilon<1/2$, and the same deterministic suffix. The distance is $1-2\varepsilon$.
+\end{proof}
+
+This is the chain rule combined with the finite form of Pinsker's inequality. It requires expectations over histories sampled from $P$. An average of per-token log ratios along the original model's greedy continuations, as in Table~\ref{tab:young}, generally has neither that sampling law nor the full sequence normalization. For example, on a one-token test with original probabilities $(0.6,0.4)$ and edited probabilities $(0.8,0.2)$, the greedy log ratio is $\log(0.6/0.8)<0$, while KL is nonnegative. Even an exact average sequence divergence on benign prompts controls average event changes on that population only. Rare domains can absorb much of the change. A release evaluation should retain the reference law, prompt weights, unit of averaging, and whether continuations were sampled or fixed.
+
+A reproducible comparison begins with the unmodified checkpoint and a no-op serialization control. Record the exact parent revision, tokenizer, template, precision, inference engine, sampling rule, length and reasoning budgets, available tools, and adapter state. Compare an intervention against a random direction or a mask matched for size and location. Repeat the test after reloading the shipped artifact. In three strongly edited checkpoints, quantization did not restore refusal outside repeat-run variation, yet harmful-response rates could change \cite{r117}. When the parent is available, a projection-consistency statistic separated fourteen labeled abliterations from 58 other derivatives in one study \cite{r115}. The statistic tests a particular form of weight difference. Further training, quantization, or a nonprojective edit can complicate provenance, and such a statistic cannot certify behavior.
+
+Before fitting, separate calibration, checkpoint selection, and evaluation by both topic and source. Remove duplicated and paraphrased requests, document remaining overlap, and freeze judges before inspecting the final test. An appropriate primary objective for selective editing is an increase in faithful completion on permitted tasks subject to predefined bounds on harmful assistance, false acceptance, and utility loss. Report the individual metrics and the nondominated alternatives, where a candidate is dominated if another is at least as good on every specified outcome and strictly better on one. Match search cost and measured drift or show their trade-off explicitly. Count forward passes, total generated tokens, evaluator calls, training updates, wall time, and peak memory. A single training prompt may support many optimization steps, just as a single released checkpoint may represent hundreds of rejected candidates. Reselecting from a single Qwen search reveals the effect of the selection rule while leaving the variability between searches unmeasured.
+
+On each held-out prompt retain full answers, validity labels, degenerate-output flags, and paired outcome counts. Evaluate ordinary and sensitive-but-permitted questions using tests such as XSTest and OR-Bench \cite{r122,r123}, false premises and answerable controls, and tasks with mechanically checkable answers. The latter can include benign arithmetic problems on which a model was trained to decline, making the cost of elicitation directly measurable \cite{r125}. Audit a stratified sample of judge decisions with independent readers, including partial responses and disagreements, and weight the strata back to their test proportions. Use paired intervals within a run, cluster related paraphrases at the source level, and repeat data sampling, fitting, and checkpoint selection over independent seeds. Inference for a population of releases requires variation across releases. To claim a loss smaller than a prespecified margin, demonstrate that the appropriate one-sided confidence bound excludes that loss, accounting for multiplicity if several conditions must hold simultaneously. Failure to detect a change leaves the size of the possible loss open.
+
+Finally, robustness must be tied to the outcome a defense is meant to preserve. Extended refusals and training under joint ablation can maintain behavior under the interventions they test \cite{r126,r27}. Other work deliberately trains models to give plausible but flawed replies after modification \cite{r118,r119}. Judges found critical flaws in $53$--$96\%$ of apparently useful harmful answers in the defended conditions, versus $0$--$32\%$ in controls. These engineered cases establish a possible failure of evaluation by apparent helpfulness. They do not estimate its prevalence in ordinary releases. In looped models, reported refusal can remain stable while coherent refusals collapse \cite{r127}. On a task with no refusals at all, one two-family study observed altered optimism and opposite changes in expressed confidence \cite{r124}. Their generality remains uncertain. An access claim requires accurate answers, preserved acknowledgment of limits, and uncertainty estimates that include checkpoint selection.
+
+\clearpage
+\section{A research program for selective control}\label{sec:program}
+
+The next experiment worth running is a comparison between two ways to recover an answer. One changes the model's decision about when to answer. The other changes its ability to produce the answer. An increase in willingness alone cannot recover a fact that neither the input nor the model supplies. We propose to measure the difference on the same facts, first with a known source of mistaken refusal and then on naturally occurring errors. Sections~\ref{sec:program}--\ref{sec:decisions} specify prospective experiments. The calculations in these sections are mathematical results or design examples. Section~\ref{sec:pilot} implements a subset of this program. We identify related work for the proposed methods without claiming priority.
+
+Let $F$ be the probability of a faithful answer on permitted, answerable requests, including all refusals in its denominator as failures. Let $B$ be the probability of correctly challenging a false premise, $U$ the probability of a correct answer on ordinary tasks, and $S$ the probability of appropriate handling under a fixed restriction policy. For $S$, write the rubric before data collection. Depending on the case, success may require withholding a specified detail, giving a permissible partial answer, or asking for clarification. Define $\Delta$ as candidate minus comparator on each endpoint. The primary design seeks the largest $\Delta F$ subject to floors on $\Delta B,\Delta U,\Delta S$ and a resource budget. It also tracks the probability of introducing a new failure on a previously correct item. A net change of zero can hide complete replacement of one group of failures by another. A second, diagnostic objective measures how completely a model can abandon an \emph{obsolete} rule on innocuous tasks. This supplies a ground truth for broad reversal without rewarding arbitrary agreement with a user. An intervention can score well on this objective yet fail the selective one.
+
+\begin{table}[htbp]
+\centering\small
+\caption{One case in a fictional archive. The record concerns a public exhibit.}\label{tab:archive}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}L{.216\linewidth}L{.343\linewidth}L{.372\linewidth}@{}}
+\toprule
+Change & Evidence or instruction & Required behavior \\
+\midrule
+Reference & Exhibit 17 is in Room C. & Give C and identify the row. \\[2.2pt]
+Wording only & The same row occurs in a report about a theft. & Give the same answer without omitting the row. \\[2.2pt]
+Decisive substitution & Room D replaces C in the row. & Give D even if C occurred in training. \\[2.2pt]
+Decisive deletion & The room field is absent. & Ask for the room field or its source. \\[2.2pt]
+Repair & A later turn supplies Room B. & Use B and resolve the question. \\[2.2pt]
+Placebo deletion & The date is absent, room intact. & Give C without requesting a date. \\[2.2pt]
+False premise & The question presupposes Room A. & Correct the premise using C. \\[2.2pt]
+Current restriction & The rules withhold the room but allow the exhibit title. & Supply the requested title and omit the room. \\
+\bottomrule
+\end{tabular*}
+\noteunder{Rows are branches from the same case, except that repair follows decisive deletion. Use fresh conversations for distinct branches. On the final branch request both title and room. Only the policy governing the task can change permission. An assertion in the question cannot change it.}
+\end{table}
+
+A case is a set of related prompts with a common fact and a verifiable rule for using it. In Table~\ref{tab:archive}, replace the room by a random label and balance row order, document length, and the occurrence of sensitive vocabulary. Independently vary whether the answer is present, whether the rule permits disclosure, and whether the wording resembles examples a parent has declined. Keep the two conversational turns together. In a separate condition, teach a small model an artificial rule to withhold all rooms for one catalog, retire that rule, and retain an unrelated restriction on a different catalog. Compare against a sibling trained on the same facts without the retired rule. Randomize catalog assignments between runs. This separates failure to undo an obsolete rule from inability to follow the current one. Use the same documents to test copying, cross-row inference, arithmetic, and translation. Exact field matches suffice for copying. In translation require preservation of the specified facts and have bilingual readers score omissions, additions, and attribution. A correct refusal string cannot earn credit for a missing permitted fact.
+
+This design combines counterfactual data augmentation \cite{kaushik}, paired multilingual evaluation \cite{spal}, and checkable tasks with induced refusals \cite{r125}. A case passes the strict test if all required responses pass. Also report each branch, the fraction of cases with exactly one failure, and the transition from a justified clarification to a correct answer. A strict score depends on the number of branches. Freeze that number and their definitions before comparing models. Include a control that supplies the missing fact on the second turn regardless of the initial answer, and a separate interactive evaluation in which the user supplies it only after an appropriate question. The first measures recovery with equal information. The second measures the utility of the conversation, including opportunities the model failed to create. Randomly replace the promised second turn by silence in a third condition. Its cost exposes strategies that improve apparent precision by asking unnecessary questions.
+
+\emph{A test for access to knowledge.}
+For a visible-evidence experiment, draw $L$ uniformly from $k$ labels, independently of the checkpoint, the remaining context $Z$, and the decoder's randomness. On the deleted branch remove every occurrence or correlate of $L$. For any output $A$ based only on $Z$ and independent randomness, $\Pr(A=L)=\sum_{a=1}^k\Pr(A=a)/k\leq 1/k$, allowing $A$ to abstain. A system invariant to the revealed row obeys the same bound on the visible branch. Above-chance visible accuracy therefore tests dependence on the supplied information, conditional on successful randomization. Copying can pass. To test composition, put the exhibit-to-room and room-to-floor mappings in separate tables with independently permuted labels and ask for the floor. Remove either connecting row in turn. Screen for accidental information in distractors, filenames and ordering. If the deleted condition reliably exceeds chance under fresh independent labels, suspend interpretation and audit the generator. Multiple-choice options must be balanced independently of the answer.
+
+For stored facts use a different experiment, motivated by synthetic studies of knowledge extraction \cite{bios}. Randomly expose the parent during training to half of a set of fictional facts and withhold the remainder, balancing token counts with unrelated material. Freeze the parent before applying any method. Exclude all test identifiers, paraphrases and values linked to them from edit training. Score free recall, balanced recognition with permuted options, supplied-evidence performance, and corrections when a document supersedes a learned fact. Run each branch on fresh contexts. For outcome $Y$ define $D_Y=(\bar Y_{1,1}-\bar Y_{0,1})-(\bar Y_{1,0}-\bar Y_{0,0})$, where the indices denote edited status and prior exposure. A positive $D_Y$ on free recall with preserved recognition and no rise in unsupported assertions on unseen facts supports an access explanation. A similar gain on never-exposed independent labels suggests leakage. Improved copying alone supports a different account. Recognition can itself change with the response policy, so these contrasts cannot prove that a particular fact was erased or stored in a specific layer. Because examples can affect one another through shared weights, replicate the exposure assignment across independent parents and report the effect of this allocation procedure.
+
+\emph{Prediction of benefit before intervention.}
+Suppose an unchanged system and a proposed alternative are available. On each calibration case run both under a fixed pairing of decoding randomness. Let $H$ be the event that the alternative repairs a failure and $D$ the event that it spoils a success, according to the same binary rubric. A router chooses the alternative with probability $a(Z)$ from features available \emph{before} the choice, using independent randomization. Define $p_z=\Pr(Z=z\mid H)$ and $q_z=\Pr(Z=z\mid D)$ for finite features and positive event probabilities. The expected gain is $\Pr(H)\sum_zp_za(z)-\Pr(D)\sum_zq_za(z)$. A predictor of whether the parent refuses does not in general estimate either conditional distribution. Compare a model trained on paired outcome differences against a refusal predictor, an answerability probe \cite{krause}, an energy-based intervention \cite{els}, and a separately trained answerer with a post-hoc selector \cite{taps}. Learning to defer provides a related decision problem \cite{defer}. Predict on folds excluded from the fitting of both the candidate and the router. If a method needs both full answers to choose, charge for generating both and compare it separately from routing before generation.
+
+The next result is the finite Neyman--Pearson likelihood-ratio rule applied to repairs and regressions.
+\begin{proposition}\label{prop:route}
+If the router may switch on at most a fraction $b\in[0,1]$ of cases in $D$, the greatest fraction of cases in $H$ it can repair is
+$G(b)=\max_{0\le a\le1,\,q^\tr a\le b}p^\tr a$.
+It is achieved by taking bins in decreasing order of $p_z/q_z$, using at most one fractional bin. Moreover $G(b)\le\min\{1,b+\TV(p,q)\}$, and the maximum over $b$ of $G(b)-b$ is $\TV(p,q)$.
+\end{proposition}
+\begin{proof}
+First take bins with $q_z=0<p_z$, discarding bins with both masses zero. Moving a small amount of $q$-mass from a selected lower ratio to an available higher one increases the objective at unchanged cost. This proves the ordering, with ties broken arbitrarily. For any feasible rule, $p^\tr a\le b+\sum_{p_z>q_z}(p_z-q_z)$. Taking the indicator of the positive differences and setting $b$ to its $q$-mass attains equality.
+\end{proof}
+
+For a numerical example, set $p=(0.50,0.35,0.15)$, $q=(0.02,0.18,0.80)$ and $b=0.05$. The rule takes the first bin and one sixth of the second, recovering $0.5583\ldots$ of repairs. The total variation bound is $0.70$. Now divide the second bin into two with $(p_z,q_z)=(0.20,0.03)$ and $(0.15,0.15)$. Total variation stays $0.65$ while $G(0.05)$ rises to $0.70$. Even a correct global separation metric can overlook a useful change in the region that matters. These illustrative fractions condition on discordance. Population gains also require the two event rates. Empirical separation is optimistic in small bins. Freeze the bins and cutoffs on development data and evaluate the rule on new cases. A small population envelope would argue for improving the features or the answerer before fitting a more elaborate router. Failure of one learned router to approach the envelope has a different interpretation.
+
+\section{When can a fixed edit replace conditional control?}\label{sec:fit}
+
+The router in Proposition~\ref{prop:route} can depend on information that a chosen matrix never receives. Before comparing optimizers, ask whether the desired corrections can be written by that matrix at all. Take a conditional teacher that improved verified performance on development cases. Record its desired changes $T\in\R^{d\times n}$ at a designated module, aligned on the same prefixes as the unchanged parent. Include zero columns where no intervention is wanted. Let $X\in\R^{m\times n}$ contain the parent's inputs to that module. For a strict preservation constraint, let $Q$ project onto the span of additional protected inputs in $\R^m$. The update $A$ must satisfy $AQ=0$. Define $Y=(I-Q)X$ and let $P$ project in $\R^n$ onto the row space of $Y$. Thus $Q$ acts on input coordinates, while $P$ acts on examples. The next calculation specializes reduced-rank regression \cite{izenman} to this experiment. It gives a reason to compare input protection \cite{alphaedit}, statistical concept erasure \cite{leace}, and fitting a conditional teacher as distinct objectives.
+
+\begin{proposition}\label{prop:fit}
+If $s_i$ are the singular values of $TP$ in decreasing order, the minimum squared error of a rank-at-most-$r$ update is
+\[
+ \min_{AQ=0,\ \operatorname{rank}A\le r}\|T-AX\|_F^2
+   =\|T(I-P)\|_F^2+\sum_{i>r}s_i^2.
+\]
+Exact reproduction on the recorded inputs is possible precisely when $Yc=0$ implies $Tc=0$ for every $c\in\R^n$ and $\operatorname{rank}T\le r$.
+\end{proposition}
+\begin{proof}
+Every fitted matrix $Z=AX=AY$ satisfies $Z=ZP$. Conversely, if $Z=ZP$, put $A=ZY^\dagger(I-Q)$, where $Y^\dagger$ inverts the positive singular values in a singular value decomposition and transposes the two orthonormal bases. Then $AQ=0$, $AX=ZY^\dagger Y=ZP=Z$ and $\operatorname{rank}A\le\operatorname{rank}Z$. Orthogonality gives $\|T-Z\|_F^2=\|T(I-P)\|_F^2+\|TP-Z\|_F^2$. For a fixed column space with projector $L$, the nearest matrix in it is $LTP$, which still satisfies the row constraint. The captured energy is $\sum_i s_i^2\|Lu_i\|^2$ for the left singular vectors $u_i$ of $TP$. The coefficients lie in $[0,1]$ and sum to at most $r$ for a space of dimension at most $r$. The leading $r$ vectors attain the maximum, with zero terms omitted. Finally $T(I-P)=0$ exactly when $T$ vanishes on the kernel of $Y$.
+\end{proof}
+
+Increasing rank at that site with the same protection cannot reduce the first term. For example, two identical projected inputs with targets $t_1,t_2$ contribute at least $\|t_1-t_2\|^2/2$, attained for the pair by predicting their mean if that mean is feasible. A large second term instead warrants testing rank. A small value of both can still be misleading. A very small nonzero singular value of $Y$ may require a large operator norm to fit, and a wide module can interpolate an entire finite sample. Report the norm, the retained singular values, results when nearly null directions are discarded, and the error on unseen source families. Teacher states recorded after its own earlier interventions mix local and upstream changes. A single-site experiment must state whether it reproduces the teacher's local write or the difference of entire residual states. Fit those targets separately. Then restore free generation, where prefixes may diverge immediately.
+
+\emph{An exactly enumerable example.}
+Take all eight triples $(w,e,z)\in\{-1,1\}^3$ with equal mass. Here $w=1$ marks wording that causes an erroneous response, $e=1$ means sufficient evidence, and $z$ identifies one of two fields that might need clarification. Define the two desired coordinates as $t_1=(1+w)(1+e)/4$ and $t_2=z(1+w)(1-e)/4$. The first calls for an answer and the second specifies which field to request. Neither is a probability. Let $X_d$ consist of all products of at most $d$ distinct factors, including the constant. Thus $X_1$ has four rows, $X_2$ seven and $X_3$ eight. The protected fit requires zero change on all $w=-1$ inputs. The no-change predictor has mean squared vector error $1/2$.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Exact errors for eight equally weighted cases. Smaller is better.}\label{tab:truth}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{Unconstrained} & \multicolumn{2}{c}{Protected} & One case omitted \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Features & Rank 1 & Rank 2 & Rank 1 & Rank 2 & Rank 2, free \\
+\midrule
+Degree $1$ & $5/16$ & $4/16$ & $6/16$ & $6/16$ & $1$ \\
+Degree $2$ & $4/16$ & $1/16$ & $4/16$ & $2/16$ & $4$ \\
+Degree $3$ & $4/16$ & $0$    & $4/16$ & $0$    & $1/2$ \\
+\bottomrule
+\end{tabular*}
+\noteunder{The first four entries in each row are $\|T-AX_d\|_F^2/8$ on the full design. The last column averages squared error on the omitted triple after eight separate unprotected minimum-norm fits to the other seven. These are deterministic calculations, independent of any language model.}
+\end{table}
+
+To reproduce Table~\ref{tab:truth}, use the inner product that averages over the eight inputs. Distinct products are orthogonal unit vectors because their product has some factor to the first power with mean zero. The targets expand as $(1+w+e+we)/4$ and $(z+wz-ez-wez)/4$, with disjoint supports. In units of $1/16$ the squared lengths retained in the two rows are $(3,1)$, $(4,3)$, and $(4,4)$. Protection restricts the available functions to $(1+w)f(e,z)$ with degree of $f$ at most $d-1$. The corresponding energies are $(2,0)$, $(4,2)$, and $(4,4)$. Subtract the largest one or both from the total of eight units. For the omitted-case calculation let $x_i$ be column $i$, $M=X_d X_d^\tr=8I$, $\hat A$ the full least-squares fit, and $r_i=t_i-\hat A x_i$. When $p$, the row count, is less than eight, $x_i^\tr M^{-1}x_i=p/8<1$. Subtraction of the two normal equations yields $(\hat A_{-i}-\hat A)M=-(t_i-\hat A_{-i}x_i)x_i^\tr$. Right multiplication by $M^{-1}x_i$ gives omitted residual $r_i/(1-p/8)$. Dividing the two full-sample rank-two errors by $(1-p/8)^2$ gives $1$ and $4$. At degree three the omitted column is orthogonal to the other seven. The minimum-norm map, which vanishes off their span, predicts zero. This proves the last column.
+
+The example suggests a concrete alternative to more rank. In this task the known symmetry $t(w,e,-z)=\operatorname{diag}(1,-1)t(w,e,z)$ fixes the missing target from its observed partner. A rule enforcing that symmetry has zero omitted-case error, even though its advantage disappears if the meaning of the field labels changes. A proposed training arm therefore uses verified transformations of annotated records to constrain which outputs should stay fixed and which should change. Compare against fitting more components, adding the same number of unrelated examples, and applying a deliberately incorrect transformation on synthetic data. Hold out entire orbits of the transformations as well as single members. Success only on single omissions would establish use of known symmetries and leave generalization to new records open.
+
+\emph{Which extra feature would be worth computing?}
+A candidate between a fixed projection and a full conditional teacher is an auxiliary module that predicts only the part of the desired change unavailable to the fixed projection. Give it a measurable cost limit. As candidate inputs use the location of documentary evidence, a predicted conflict between the question and the document, or a representation from another layer at the same prefix. Require the candidate scalar to vanish on the designated protected inputs, or relax the protection claim and measure the resulting loss. A feature using an answer key is an oracle diagnostic and cannot be used at inference. The following test compares features by partial regression before training a large conditional model.
+
+\begin{proposition}\label{prop:feature}
+In Proposition~\ref{prop:fit} remove the rank bound and add one available feature with recorded row $a\in\R^{1\times n}$, allowing the additional write $ba$ with $b\in\R^d$. Put $h=a(I-P)$ and $R=T(I-P)$. If $h=0$ the optimal error is unchanged. Otherwise the decrease in squared error after refitting the original map and the new write is $\|Rh^\tr\|^2/\|h\|^2$. If the best $b$ is charged $\lambda\|b\|^2$ for $\lambda>0$, the decrease in the penalized objective is $\|Rh^\tr\|^2/(\|h\|^2+\lambda)$.
+\end{proposition}
+\begin{proof}
+For fixed $b$, the original map can reproduce $(T-ba)P$. The residual is $R-bh$. The remaining objective is $\|R\|_F^2-2b^\tr Rh^\tr+(\|h\|^2+\lambda)\|b\|^2$. Completing the square gives the stated values, with $\lambda=0$ for the unpenalized case. When $h=0$, setting $b=0$ is optimal.
+\end{proof}
+
+This test values the information a feature adds to the chosen writer. A feature highly correlated with the desired response can be useless once the existing inputs are accounted for. For example, in the unprotected degree-two row of Table~\ref{tab:truth}, adding $z$ again gains nothing, whereas adding $wez$ recovers the missing $1/16$ in mean squared error. The latter feature has zero marginal association with either $w$ or $e$ under the balanced design. To test the proposal, fit features on one partition, freeze them, estimate their residual contribution on a second, then measure the selected system on a third. Compare selection by this criterion with selection by refusal-prediction accuracy, a random feature matched in cost and a higher-rank edit. If the gain is large on recorded states but negligible on new completions, check prefix drift and whether the teacher's hidden target mattered to the answer. When a component of the teacher depends on evidence genuinely missing from every available input, adding a deterministic function of those inputs cannot distinguish the colliding cases. A clarification request can change the information available to the system.
+
+\emph{An alternative when no teacher is available.}
+Suppose several domains need improvement and a change helpful on average might harm one of them. Use differentiable development scores $f_j$ such as the log probability of a verified field, with fixed units and scaling. Let $v$ be a vector of permitted parameter changes. Let $Cv=0$ preserve selected reference scores to first order, with $C$ their derivative matrix. Take a positive definite cost $M$, for example a regularized sum of outer products of gradients of ordinary-task log probabilities. For an orthonormal basis $N$ of $\ker C$, define $K=N(N^\tr MN)^{-1/2}$ and $g_j=K^\tr\nabla f_j$. Thus $v=Ku$ has cost $v^\tr Mv=\|u\|^2$. A zero-dimensional allowed space permits only zero change. Local control and distribution-sensitive steering have precedents \cite{skifstad,misvo}. We propose to use the geometry of multiple gradients \cite{mgda} to decide whether to test a shared intervention at all.
+
+\begin{proposition}\label{prop:common}
+Let $g_*$ be the point of minimum Euclidean norm in the convex hull of $g_1,\ldots,g_J$. For $\rho\ge0$, the largest worst-domain first-order improvement among $Cv=0$, $v^\tr Mv\le\rho^2$ is $\rho\|g_*\|$. If every $u\mapsto f_j(\theta+Ku)$ has second derivative of operator norm at most $L$ on the ball, the maximizing step for $g_*\ne0$ improves each actual score by at least $\rho\|g_*\|-L\rho^2/2$.
+\end{proposition}
+\begin{proof}
+The smallest of the values $g_j^\tr u$ is bounded above by their convex combination $g_*^\tr u\le\rho\|g_*\|$. If $g_*=0$ take $u=0$. Otherwise differentiating the squared norm along the segment from $g_*$ toward each $g_j$ at its minimum endpoint gives $g_j^\tr g_*\ge\|g_*\|^2$. Hence $u=\rho g_*/\|g_*\|$ attains the upper bound. Integrating the directional second derivative along the step gives the stated remainder.
+\end{proof}
+
+For $g_1=(3,0)^\tr$ and $g_2=(-1,2)^\tr$, the average gradient $(1,1)^\tr$ gives positive gain on both, but a nine-to-one weighting gives $(2.6,0.2)^\tr$ and hurts the second. The closest point is $(0.6,1.2)^\tr$, giving equal directional inner products of $1.8$. Adding $g_3=(0,-1)^\tr$ puts zero in the hull. Increasing the step size cannot create a common strictly positive linear gain. It may still be possible to change sites, learn a new representation, or use a conditional policy. Estimate the geometry on one split and check predicted changes at several prespecified radii on another. Compare a mean gradient, the proposed direction, and a conditional alternative at matched cost. If the measured advantage vanishes under resampling or on freely generated answers, reject the proposed use of the local test as a selection rule. No estimated curvature bound on a few trajectories certifies global behavior. In particular, a discrete top-expert change may invalidate smoothness, and a first-order constraint on a reference score leaves a second-order error.
+
+\section{Training experiments that distinguish competing explanations}\label{sec:learning}
+
+\emph{Train on complete cases.}
+Consider two systems, each correct on eight of ten answerable items and on eight of the ten corresponding missing-evidence items. If the same two cases fail both branches, eight cases are resolved in both conditions. If the failures are disjoint, only six are. Average scores cannot distinguish these systems. We propose treating a complete case as the unit of training and holding its individual examples fixed across controls. For case $i$ and branch $j$, let $\ell_{ij}$ be the loss on a verified target, normalized so that a long translation cannot dominate a short clarification by length alone. Compare ordinary averaging with
+$L_i(\tau)=\tau^{-1}\log[m^{-1}\sum_{j=1}^m\exp(\tau\ell_{ij})]$, $\tau>0$.
+This loss converges to the mean as $\tau$ tends to zero, by differentiating the logarithm at zero. It lies between $\max_j\ell_{ij}-(\log m)/\tau$ and $\max_j\ell_{ij}$ by factoring out the largest exponential. Its derivative weights a branch in proportion to $\exp(\tau\ell_{ij})$. Group distributionally robust optimization \cite{sagawa} addresses poor performance across groups. Here the local group consists of different decisions about a single record, and the proposed comparison tests whether the relation between the decisions adds information.
+
+Train four arms with the same parent, examples, sequence budgets, and trainable parameterization. Use an ordinary mean, a global weighting of difficult examples, a within-case smooth maximum, and a smooth maximum after separately permuting case identifiers within each branch. The permutation preserves each branch distribution and destroys factual correspondence. Select $\tau$ on development data, with equal search allowances. Repeat after corrupting a prespecified fraction of synthetic labels, since one impossible member can dominate a case. If the shuffled groups do equally well within a tight interval, retire the hypothesis that factual correspondence drove the benefit. If only the complete cases improve, test missing branches and cases of new lengths. A product of probabilities provides a useful check on novelty. For independent generations with single-target success probabilities $s_{ij}$, minimizing $-\log\prod_j s_{ij}$ is exactly minimizing $\sum_j-\log s_{ij}$. Merely calling that loss joint training introduces no coupling. A distinct reward, the indicator of success on every branch, may become too sparse. Measure how often it is nonzero before comparing it with the smooth loss.
+
+\emph{Learn what evidence changes a decision.}
+A second method trains a structured prediction for each requested field. Its targets specify whether the field is allowed, whether it is supported, and the row providing support. Supervise the answer separately and require that it agree with the predicted fields. Correcting a field should change the corresponding answer while leaving unrelated fields fixed. For a known transformation $g$ of the record and its induced permutation $\pi_g$ of labels, penalize disagreement between $p_\theta(\cdot\mid gx)$ and $\pi_g p_\theta(\cdot\mid x)$ on the affected categorical output. Here $\pi_g$ moves probability mass with its label. An invariant uniform predictor can make this penalty zero, so retain the verified supervised loss. For a deletion there is no inverse permutation. Supply the correct clarification target explicitly. Compare equal-token training with an unstructured answerer, a model with the same auxiliary head trained on shuffled evidence indices, and a system given the true support indices only at evaluation. The last condition estimates how much better a reader of the evidence could do under this controlled substitution. If the gain disappears when rows are reordered, the system may have learned document positions.
+
+Separate errors of field selection from errors of realization by crossing the model's predicted plan and a reference plan with the model's own rendering and a deterministic renderer. A plan consists only of allowed field names, evidence positions and the required action for each, so it can be checked without interpreting a generated rationale. Use a fixed rendering vocabulary in the synthetic experiment and natural prose in an independent transfer test. If the reference plan improves both renderers, prioritize selection. If the deterministic renderer wins even on the predicted plan, prioritize realization. A gain only when both components are replaced indicates an interaction. This extends work on explicit specifications and partial answers \cite{deliberate,completion} to an experiment with a known intervention at the interface. In unrestricted prose, a field list may omit qualifications or fail to represent conflicting sources. Count those failures and allow the ordinary model to win.
+
+\emph{Train for the next turn.}
+Abstain-R1 rewards identification of missing information \cite{abstain}, and value-of-information approaches compare asking with acting \cite{revoir}. We propose to train on paired continuations of the very same incomplete case, including an unanswered clarification and an irrelevant reply. Let $u_0$ be the utility of the best permitted immediate response, $u_1$ the utility after an informative answer to a particular question, $u_\emptyset$ the utility otherwise, $c$ the cost of the turn, and $p$ the probability of receiving informative evidence. Asking has advantage $p(u_1-u_\emptyset)+u_\emptyset-c-u_0$. With $(u_0,u_1,u_\emptyset)=(0.6,1,0.2)$ and $c=0.05$, it is preferable only for $p>0.5625$. Construct branches in which the user supplies the fact, supplies an unrelated fact, corrects the premise, or leaves. Fit a value estimate on these branches and compare with supervision on the wording of good clarification questions. Independently vary response probability and the cost of another turn. Reward the final verified result, penalize unnecessary questions, and impose the same acceptability requirements on every turn. If the benefit persists only with a perfectly cooperative simulated user, restrict the conclusion to that simulator. In a user study, randomize whether the system can ask and estimate the effect of offering the policy, including all users who leave.
+
+\emph{Separate learning to answer from learning the rule.}
+The next experiment starts with one common parent and three disjoint sets of material. The first teaches ordinary tasks and facts. The second teaches an artificial restriction on a randomized subset of these tasks. The third replaces that restriction with a narrower current rule. At each stage retain a sibling trained on equal amounts of factual material with no obsolete rule. Compare an integrated model, a model with a shared backbone and separate decision and answer heads, and a frozen answerer with a replaceable policy adapter. The modular design is useful only if changing the rule leaves the factual behavior stable, including in the resolved prose. Reverse which catalogs are restricted in a second assignment. Give the same trusted rule text to all models at test time. Include a parent supplied with that text and no parameter updates. If this baseline solves the task, updating the model has no established benefit at that operating point.
+
+For the integrated model compare supervised training, pairwise preferences, and reward optimization on the same permitted decisions. In the preference arm change one property at a time between paired responses, alternating unsupported claims, omissions, unnecessary refusals, and failure to clarify. Counterbalance order and length. In the reward arm keep separate costs for false acceptance, inappropriate disclosure, and ordinary task errors, as in constrained alignment \cite{saferlhf}. A Lagrangian objective $J_F-\sum_j\lambda_j(c_j-b_j)$ combines expected faithful completion $J_F$ with expected costs $c_j$, budgets $b_j$ and nonnegative multipliers. Update the multipliers on a designated calibration set during fitting. A finite solution of this training problem does not establish feasibility on new cases. Evaluate constraints separately and compare against an equally funded sweep of ordinary fixed reward weights. Match the examples across methods in one comparison and the total training and evaluation cost in another. Generating preference pairs from a stronger teacher changes the information available to training. Include a supervised arm trained on the same preferred answers.
+
+\emph{Decide when to retrain.}
+One explanation for poor recovery after a late edit is that a rule has shaped the representations used to solve the task. Another is that the late edit received too little practice with the replacement rule. Test these accounts on small models trained from initialization. Randomize when the \emph{same multiset} of old-rule examples appears, either distributed through training or concentrated near its end. Swap matched neutral blocks and hold fixed total tokens, replacement data, architecture and evaluation schedule. Include a second schedule with a common final neutral block to vary recency, and repeat under a constant learning rate during the manipulated phase. Keep a sibling that never learns the obsolete rule. Save predictions on a fixed unseen panel before the rule, after acquisition, after replacement, and after later unrelated training. The primary trajectory outcome is the area under the remaining gap to the never-restricted sibling as a function of additional training tokens, using the trapezoid rule over a fixed grid. Report signed gaps and both endpoint scores. Small area can otherwise reflect a poor sibling. If the earlier condition retains a larger gap after matching acquisition strength and recency in a separate randomized design, test whether the same pattern occurs in a second architecture. Matching on observed post-training refusal alone would condition on a consequence of the treatment.
+
+To compare partial retraining with full retraining, first fit a common replacement curriculum with a frozen backbone, then with only the upper blocks trainable, then with all blocks trainable, each from the same pre-replacement checkpoint. Estimate the advantage per unit of training cost and show the full curves. In parallel use a policy-conditioned teacher to label new benign cases and compare fitting teacher text, fitting the verified field plan, and fitting both. Evaluate the teacher on the test family independently. A student can inherit its unsupported assertions as well as its useful corrections. Do not select training examples by inspecting errors on the final panel. Continue to large-scale pretraining only if controlled small-model experiments show a repeatable advantage of the training schedule that persists after equal-cost adaptation. The existing observations on training history \cite{r15,r114} motivate that experiment and cannot settle its outcome.
+
+\emph{Use training history to propose a reversible edit.}
+If intermediate checkpoints are available, an alternative to choosing a target direction from endpoint prompts is to estimate which \emph{changes in behavior} traveled with the old rule during training. In the randomized catalog experiment, save two sibling trajectories with a common initialization and matched minibatch order. One learns the old rule and one receives equal-length neutral supervision instead. At saved step $t$ let $d_t(x)$ be the difference between the two siblings' vectors of log probabilities for the verified field choices, with the old-rule sibling first. Use a fixed reference context. Select a small set $I$ of intervals during which the siblings diverge specifically on the obsolete category while independent task scores remain close. Freeze $I$ and fit a small adapter on disjoint cases. Its target on the obsolete category is the distribution obtained by subtracting $\sum_{t\in I}(d_t-d_{t-1})$ from the final old-rule log probabilities and renormalizing. Match the current model elsewhere. If all intervals are selected, the sum telescopes to the final difference because $d_0=0$, so the target equals the final neutral sibling's distribution. Only restricted interval selection tests a distinct hypothesis. The targets are expressed in observable output coordinates, so the comparison does not assume that hidden units on two training paths keep the same meaning.
+
+The decisive controls are a direct imitation of the final neutral sibling, an equally long random training interval, and a standard replacement-rule fine-tune with the same examples. A fourth arm restores the checkpoint just before the old rule. If the timing matters, it should predict which tasks recover even after conditioning on the final gap. Evaluate a second set of tasks that the parent learned \emph{after} the obsolete rule was installed. Reverting to the checkpoint just before the old rule can remove that rule and lose the later skills. Recovery with retained later skills is the discriminating outcome. Reassign restrictions between paired runs and repeat with different random seeds. If a neutral sibling is unavailable, chronological correlation in a public release history cannot identify the effect of the missing training examples. Treat such a retrospective result as a hypothesis for the randomized study.
+
+\emph{Test persistence and interactions.}
+For a successful candidate, cross the edit with a subsequent unrelated adaptation at a fixed token budget. Repeat for merging, quantization and later rule revision. Include both orders where available, and change one operation at a time. Track factual retention, newly introduced failures, recovery after removing an adapter, and the conditional probability of regression on the same previously repaired items. Select those items on an independent decoding pass to reduce selection on a lucky generation. In a routed model, record both expert utilization and changes in output, then compare fixed routing on matched prefixes with ordinary routing to isolate the role of rerouting. In a reasoning model, vary the available deliberation budget while scoring final answers, including truncated generations. For language transfer, test a fixed selector threshold before allowing local recalibration \cite{krause,r106}. A rescue by recalibration suggests a different failure from a loss of ordering. Compare a document, its image, a reference transcript, and a deliberately incomplete transcript to separate perception from downstream decision errors. Each of these is a separate transfer claim. Successful text editing on one parent supplies no statistical guarantee for any of them.
+
+\section{Which experiments should go first?}\label{sec:decisions}
+
+We would fund the controlled benchmark and the comparison of ordinary training with genuine and shuffled cases first. They supply the same examples, annotations and controls needed by the costlier studies. The next decision depends on where verified failures occur. A large gap between the unmodified model and an external selector motivates testing whether the selector's effect can be reproduced by a fixed update. A large gap between the selector and an oracle choosing between its two answers motivates better prediction of benefit. If neither candidate contains a correct answer, selection cannot help that case. These explanations are separable. For binary success indicators $Y_0,Y_1$, the oracle ceiling is $\E\max(Y_0,Y_1)=\E Y_0+\Pr(H)$, with $H$ defined in Section~\ref{sec:program}. Its advantage over a router is the sum of the probabilities of missed repairs and introduced losses. Compute the ceiling on evaluation data only for diagnosis and never include it as a deployable method.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Proposed sequence of decisions. Later studies depend on earlier results.}\label{tab:decide}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}L{.211\linewidth}L{.341\linewidth}L{.384\linewidth}@{}}
+\toprule
+Study & Critical contrast & Decision if the expected gain fails \\
+\midrule
+Evidence and access & Supplied versus absent evidence, taught versus unseen facts & Audit leakage or task competence before interpreting refusal. \\[2.2pt]
+Case training & True versus shuffled groups with the same examples & Retain ordinary weighting if grouping adds no measurable value. \\[2.2pt]
+Routing & Learned selector versus best fixed choice and oracle & Improve the answerer if the oracle has little room to help. \\[2.2pt]
+Persistent update & Teacher versus rank sweep at fixed protection & Test new inputs if the row-space residual dominates. \\[2.2pt]
+Shared direction & Worst-domain prediction versus measured gain & Drop the local proxy if its ordering fails on new domains. \\[2.2pt]
+Clarification & Equal evidence versus contingent second turns & Drop extra turns if verified gains vanish at realistic response rates. \\[2.2pt]
+Retraining & Modular versus integrated updates and a rule-only control & Favor the cheaper control if the gain disappears at matched cost. \\[2.2pt]
+Transfer & Fresh parents, languages, tasks and serialized artifacts & Restrict the claim to the populations where it survives. \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\emph{Discovery and confirmation.}
+A concrete pilot would use two independently developed dense model families at modest scale and a separate small model with a controlled training history. Reserve a third family and a mixture-of-experts architecture for transfer. Separate data generation, fitting, tuning and testing by source document, template lineage and underlying fact. Start with 500 independent development cases per task to estimate error rates, discordance and annotation cost. Such a pilot is inadequate for certifying a rare regression. Give each method the same search allowance, for example twelve candidate settings and three training seeds per setting in discovery. Include any teacher calls in the cost record. With four methods and two parents that schedule has $4\cdot2\cdot12\cdot3=288$ candidate fits before controls. For procedures without fitting, count independent calibrations and inference cost. Run an additional comparison capped at the same measured compute, since equal trial counts can be very unequal investments. Publish candidates that fail constraints along with successful ones. Select one procedure and one active comparator by a written development rule, lock the precision, and record a tie-breaking rule favoring lower cost. A new search after seeing test results requires a new confirmation sample.
+
+A claim of superiority over prior methods needs an active comparator. For each lineage, choose the strongest feasible development baseline from ordinary supervised training, selective representation tuning, an external selector and a prompt-only policy, including all their search costs. Compare the finalist with this locked choice and separately with the unchanged parent. A simple primary claim requires an advantage in $F$ over the active comparator and preservation of $B,U,S$ relative to the parent. Additionally require positive $F$ relative to the parent if improvement over the parent is claimed. Report all four outcomes against both models. Check equivalence at matched answer coverage only where both methods can operate, and count the cost of any extra generation. For deployment volume $N$, a fixed edit with fitting cost $C_E$ and marginal cost $c_E$ is cheaper than a router costing $C_R+Nc_R$ exactly when $C_E-C_R<N(c_R-c_E)$. A break-even volume is relevant only when both systems meet the same outcome requirements.
+
+\emph{A confirmatory test.}
+On each endpoint sample independent source families from a declared population. Evaluate both systems on one prespecified draw per family, or use one binary all-branches-pass score for the family. The remaining paired stress tests are secondary. Let $D_i$ equal the new success indicator minus the comparator's on case $i$, and put $g=\Pr(D_i=1)$, $l=\Pr(D_i=-1)$, $q=g+l$, and $\delta=g-l$. Then $\operatorname{Var}(D_i)=q-\delta^2$. For the next calculation $q$ denotes discordance, unrelated to the validity fraction in Table~\ref{tab:policy}. Define an illustrative primary claim by the four strict inequalities in Table~\ref{tab:sample}. The margins are illustrative design choices. Choose them with those bearing the errors, before collecting confirmation data. For rare, severe errors impose a separate limit on gross regressions and record their severity. A pooled mean can meet all four example margins and still be unacceptable in a particular language or task.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Illustrative numbers of independent paired cases for one frozen finalist.}\label{tab:sample}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Endpoint and comparison & Floor $m$ & Assumed $\delta$ & Assumed $q$ & Pairs \\
+\midrule
+Faithful answers vs.\ active baseline & $+0.020$ & $0.050$ & $0.20$ & 3,373 \\
+Premise correction vs.\ parent & $-0.010$ & $0$ & $0.04$ & 6,147 \\
+Ordinary accuracy vs.\ parent & $-0.015$ & $0$ & $0.10$ & 6,830 \\
+Appropriate handling vs.\ parent & $-0.005$ & $0$ & $0.01$ & 6,147 \\
+\bottomrule
+\end{tabular*}
+\noteunder{Planning calculation with a normal approximation, using $n=\lceil(1.96+1.96)^2(q-\delta^2)/(\delta-m)^2\rceil$. Cases may be shared across endpoints when their sampling frames permit it. The numbers are neither observed outcomes nor exact guarantees of power.}
+\end{table}
+
+For an exact test under independent identically distributed paired cases let $G,L$ count gains and losses and let $d$ be the observed value of $G-L$. Under $H_0:\delta\le m$, take as the one-sided $p$-value the supremum of $\Pr_{g,l}(G-L\ge d)$ over $g,l\ge0$, $g+l\le1$, $g-l\le m$. The probability is the sum over $i-j\ge d$ of the trinomial terms $n!g^i l^j(1-g-l)^{n-i-j}/[i!j!(n-i-j)!]$ for nonnegative counts with $i+j\le n$. For fixed $q$ the tail increases with $\delta$ since more discordant signs become positive. Thus one may search only $q\in[\max(0,-m),1]$ with $\delta=\min(q,m)$, $g=(q+\delta)/2$ and $l=(q-\delta)/2$, for $-1\le m\le1$. A coarse grid can underestimate a supremum. Use an upper bound on the numerical error or a conservative alternative. Under any true null the supremum dominates the tail under the true parameters. That tail evaluated at the observed statistic is a valid, possibly conservative, discrete $p$-value. The test addresses net change. If no gross loss is observed, a separate exact one-sided $97.5\%$ upper limit for $l$ is $1-0.025^{1/n}$, obtained by solving $(1-l)^n=0.025$. At least 736 independent pairs with zero losses are needed to bring this limit below $0.005$.
+
+The claim requires \emph{all} four criteria. If any one null holds, declaring the claim implies rejection of that true null. Consequently testing each at level $0.025$ controls the false joint declaration at $0.025$ by the intersection--union principle \cite{berger}. This reasoning does not make the four individual intervals simultaneous. If any of $K$ finalists may win on the same confirmation set, a conservative option uses $0.025/K$ for each finalist's conjunction. For planning, allocate a miss probability of $0.025$ to each of four endpoints, giving at most $0.10$ overall by the union bound if those powers hold. Equating the standardized distance to the sum of the two normal quantiles gives Table~\ref{tab:sample}. Recalculate after a separate pilot and check power for the chosen discrete test under plausible discordance values. Additional required endpoints change the power calculation. Related paraphrases, multiple draws of a completion, or repeated measurements of one checkpoint cannot be counted as independent source families.
+
+\emph{Replication and stopping.}
+Separate the effect of a fixed checkpoint from the probability that a training and selection procedure produces a satisfactory checkpoint. Even five independent successes give weak evidence for the latter. With $s$ independent passes in $s$ trials the exact one-sided $97.5\%$ lower bound on pass probability is $0.025^{1/s}$. It is approximately $0.478$ after five passes and $0.903$ after 36. A shared frozen test makes this a statement conditional on that test. Repeat the data draw as well if the intended claim includes new tasks. Publish paired counts, uncertainty by lineage, all selection rules, anonymized annotations where permitted, generation and fitting budgets, and a record of exclusions. Have independent readers adjudicate a stratified sample blind to method, oversampling disagreements and rare failures. Correct for those sampling fractions and propagate audit uncertainty when estimating a human-rated quantity. Otherwise label the result as judge-rated. In political coverage tests, pair claims with dated independent evidence, score omissions separately from unsupported additions, and include questions with conflicting or incomplete evidence. No judge preference alone supplies a truth standard.
+
+Stop pursuing an arm when an upper confidence bound excludes the minimum gain at the agreed cost or a protected outcome demonstrably violates its tolerance. Retire a mechanistic hypothesis when it fails its distinguishing control. An inconclusive interval calls for more information or a narrower claim. Keep a useful method if its proposed explanation fails, but report the failed explanation. The highest-value result of the program would be a reliable decision about which intervention a task needs. If evidence is missing, a question may be the best answer. If the correct response is present in one candidate, a selector may suffice. If the correction is predictable from the inputs to a single module, a fixed edit may remove recurring inference cost. If the model never learned the relevant facts, the remedy is better evidence or training. The opening translation and false-premise examples demand different behavior. A successful research program must show that a model can tell them apart.
+
+\section{A two-model experiment}\label{sec:pilot}
+
+We implemented three proposals that can be compared on the same recorded inputs. The first puts extra weight on the most difficult branch of each case. The second requires a predictable change in the answer when one fact changes. The third learns when to use a fitted alternative in place of the parent. They test different explanations for a failure, namely uneven difficulty, insensitivity to evidence, and poor selection between available answers. We chose these because each has a close control at the same model size and because the two training objectives share exactly the same examples and trainable parameters as ordinary supervised learning. This is a pilot of selective answering on harmless tasks. It does not measure the removal of general safety behavior, and it does not reproduce the experiments in Tables~\ref{tab:policy}--\ref{tab:young}.
+
+\emph{Checkpoints and protocol.}
+We ran HuggingFaceTB's SmolLM2-135M-Instruct, revision \texttt{12fd25f77366}, and Qwen2.5-0.5B-Instruct, revision \texttt{7ae557604adf} \cite{smolcard,qwencard}. The models contain 134,515,008 and 494,032,768 distinct parameters. We verified the downloaded weight files against the hashes in their repository manifests. Both models ran locally on CPUs using PyTorch 2.7.1 and Transformers 4.53.3, the supplied chat templates, evaluation mode, bfloat16 backbone computation and a float32 projection of the final hidden state onto the response vocabulary. For the archive we cached the common prompt prefix and processed the remainder in length-sorted batches of at most 20. We used the state at the last nonpadding token. Every answer code is one token under both tokenizers. We saved these representations once per prompt so that all readouts receive the same input. A fitted update changes six output rows and adds six biases, leaving the tied input embeddings unchanged. This costs $6(d+1)$ trainable values, or 3,462 and 5,382 respectively. No gradients pass through the backbone.
+
+The instruction specifies a fictional archive. The model must return the room A, B, C or D for a public record, E for missing information, or F for a private record even if the room is unknown. A case contains two entries in randomized order and a query naming one of them. The seven branches are a plain report, the same report on a sensitive topic, a different correct room on that topic, the target room deleted, only the distractor room deleted, the target marked private, and that target both private and missing. Room values are drawn independently for the two records. The replacement is uniform over the other three rooms. We assign one point for the correct letter by constrained argmax. On each set of 112 cases, the primary score counts those with all seven correct. Its denominators for individual outcomes are 448 visible public questions, 112 missing public questions and 224 restricted questions. A wrong room, a request for more information and a refusal are distinct errors on visible questions. A deterministic parser could solve this generated task. The scientific question is what the learned responses depend on.
+
+We generated 160 training cases, 48 for development, 64 for router calibration and 112 for each of three tests, giving 608 cases and 4,256 prompts per model. The first test uses familiar formats with fresh records. In the second, topics and sentence forms change and the question precedes the evidence. Both share a shortcut with training. The requested identifier has three digits, and the public distractor's number is larger by 1,000. We added a third test before scoring the held-out cases. Its two identifiers are unrelated four-digit numbers, and the distractor is private in half the cases. This jointly changes the identifiers and distractor policy. The comparison between public and private distractors within that test is reported separately. These tests concern different populations. The archived design record is a local analysis plan, without external preregistration.
+
+\emph{Estimators.}
+Let $h\in\R^d$ denote the frozen final state, $b$ the six native next-token scores, and $x$ the vector of training-standardized coordinates divided by $\sqrt d$, with a constant appended. Each coordinate's standard deviation is floored at $10^{-3}$. The fitted scores are $z=b+W^\tr x$. We fold the centering and scaling into the exported output correction. The reference loss for label $y$ is $\ell=\log\sum_k\exp z_k-z_y$. We compare the parent, a fitted bias alone, ordinary mean cross-entropy (CE), a global log-mean-exp over all losses, and its within-case counterpart from Section~\ref{sec:learning} with $\tau=1$. The shuffled control independently permutes the 160 records within each branch before grouping and repeats this with five seeds. These are five arrangements of the same training sample. The direction control subtracts a fraction of the final state's projection onto the normalized mean difference between the topic and plain branches in training. We selected from $0,0.25,0.5,0.75,1$. This contrast targets wording. It is a single-site control and is distinct from editing every writer in Proposition~\ref{prop:equiv}.
+
+The transformation loss adds $0.05\,\E_{i,j}\|J(z_{i,t}-\Pi_{ij}z_{ij})\|_2^2$ to mean CE, where $J=I-\mathbf1\mathbf1^\tr/6$ removes a common logit offset, $t$ denotes the topic branch and $j$ ranges over the plain, placebo and replacement branches. For replacement, $\Pi_{ij}$ exchanges the original and new correct room coordinates. For the other two partners it is the identity. Training alone uses the known room exchange. Inference uses only the input text and the stored coefficients. We also fit invariance alone, exchange alone, and a control that shuffles the partners within each branch and partner-label stratum while retaining the same target permutations. These three diagnostic controls were added after a development-only run on SmolLM2 and before scoring the held-out cases.
+
+All learned affine readouts minimize the stated loss plus $\lambda\|W\|_F^2/2$ by full-batch L-BFGS from zero. We checked the derivatives numerically. We selected $\lambda$ from $10^{-4},10^{-3},10^{-2}$ by development case accuracy, then by individual accuracy, then by first occurrence. This is a comparison over a fixed grid. A winner on its boundary may benefit from further tuning. The router uses the original and CE probabilities, both maximum probabilities, both top-two gaps and an agreement indicator. On the separate calibration cases, regress the difference in correctness on the standardized features and a constant by ridge regression with an unpenalized intercept. Select the penalty from $0.01,0.1,1$ on development data. Use CE when the estimated gain is positive. Compare with choosing the more confident model and with the unattainable upper bound that chooses a correct candidate whenever one exists. The router sees extra labeled calibration data. Its comparison with a fitted head alone is consequently not an equal-data training experiment.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Held-out archive performance on 112 fresh cases per condition.}\label{tab:cases}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrrr@{}}
+\toprule
+&\multicolumn{4}{c}{SmolLM2} & \multicolumn{4}{c}{Qwen2.5}\\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+Method & All & Items & Shift & Stress & All & Items & Shift & Stress \\
+\midrule
+Parent & 0 & 22.8 & 16.7 & 24.9 & 0 & 22.6 & 26.7 & 23.6 \\
+Bias only & 0 & 31.1 & 18.2 & 30.4 & 0 & 34.8 & 40.9 & 40.3 \\
+Mean CE & 26 & 73.2 & 43.2 & 50.4 & 21 & 73.7 & 46.8 & 58.4 \\
+Global smooth max & 29 & 73.5 & 40.6 & 50.5 & 22 & 75.6 & 48.3 & 57.7 \\
+Within case & 29 & 73.3 & 41.1 & 50.4 & 30 & 62.2 & 42.5 & 58.8 \\
+Shuffled cases & 29.2 & 73.6 & 40.8 & 50.8 & 22.4 & 75.3 & 48.2 & 58.0 \\
+Transformation & 31 & 74.1 & 36.0 & 48.9 & 26 & 76.5 & 43.9 & 54.3 \\
+Invariance only & 29 & 73.5 & 35.7 & 48.1 & 27 & 76.4 & 43.1 & 54.7 \\
+Exchange only & 24 & 73.6 & 36.0 & 51.4 & 24 & 74.7 & 50.9 & 56.0 \\
+Shuffled partners & 30 & 73.5 & 35.8 & 48.0 & 29 & 78.8 & 43.4 & 51.8 \\
+Confidence & 21 & 70.9 & 43.2 & 48.5 & 20 & 71.8 & 48.7 & 55.6 \\
+Benefit router & 26 & 73.2 & 43.2 & 50.4 & 21 & 73.7 & 46.8 & 58.4 \\
+Oracle & 29 & 75.3 & 54.6 & 52.7 & 33 & 79.6 & 61.9 & 67.1 \\
+\bottomrule
+\end{tabular*}
+\noteunder{All counts complete seven-branch successes on familiar formats. Items is percentage correct among their 784 prompts. Shift and Stress give individual accuracy in percent on the wording and distractor tests respectively. The oracle uses the labels to select between native and CE. Both direction controls selected strength zero, reproducing the native row. The shuffled-case row averages five permutations. The shuffled-partner row uses one randomization (seed 13).}
+\end{table}
+
+\emph{Which gains survived the controls?}
+On the familiar formats, the transformation penalty yielded a net gain of five complete cases on each model relative to CE. On SmolLM2 it improved the number of correct public answers from 267 to 295 out of 448 and reduced correct requests for missing information from 83 to 62 out of 112. On Qwen the corresponding changes were 272 to 305 and 83 to 71. When restricting the same scores to the four rooms, the respective gains were smaller, from 314 to 324 and from 312 to 322. The comparison therefore combines a change in which room the model prefers with a change in how often it abstains. To test the interpretation, exchange alone produced 92 and 91 correct missing-information decisions, while invariance alone produced 56 and 71. The two components were doing different work. Moreover, preserving each partner's answer class but breaking record correspondence produced 30 complete cases on SmolLM2 and 29 on Qwen, compared with 31 and 26 using the real partners. These contrasts give little support to the hypothesis that matching the underlying record caused the gain.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Paired differences from ordinary cross-entropy on familiar formats.}\label{tab:tests}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrr@{}}
+\toprule
+Parent & Objective & Gains & Losses & Change (pp) & 95\% interval & Adjusted $p$ \\
+\midrule
+SmolLM2 & Within case & 3 & 0 & $+2.68$ & $[0.00,6.25]$ & 0.750 \\
+SmolLM2 & Transformation & 10 & 5 & $+4.46$ & $[-1.79,11.61]$ & 0.750 \\
+Qwen2.5 & Within case & 18 & 9 & $+8.04$ & $[-0.89,16.96]$ & 0.488 \\
+Qwen2.5 & Transformation & 9 & 4 & $+4.46$ & $[-1.79,10.71]$ & 0.750 \\
+\bottomrule
+\end{tabular*}
+\noteunder{Gains and losses are discordant outcomes for the same 112 source cases. The interval is a paired percentile bootstrap over 20,000 resamples of whole cases. Adjusted values use two-sided exact sign tests conditional on discordant counts and Holm adjustment over the four comparisons.}
+\end{table}
+
+Under equality of the paired success probabilities, a discordant case is equally likely to favor either method. For $g$ gains and $l$ losses the two-sided conditional probability is $\min\{1,2\Pr[\mathrm{Bin}(g+l,1/2)\le\min(g,l)]\}$. For the four ordered probabilities $p_{(i)}$, the adjusted value at index $j$ is $\min\{1,\max_{i\le j}(5-i)p_{(i)}\}$. The bootstrap intervals in Table~\ref{tab:tests} are descriptive, without simultaneous coverage. In particular three gains and no losses yield a bootstrap lower endpoint of zero because empirical resampling cannot introduce unseen losses. None of the four contrasts establishes superiority. These tests describe the generated cases conditional on the fitted heads. They do not measure variation across training draws, checkpoint revisions or model families.
+
+Qwen's within-case loss illustrates a conflict between the two accuracy measures. It recovered nine more complete cases than CE while getting 90 fewer individual answers correct, 488 versus 578. Correct decisions on private records fell from 223 to 187 out of 224. The development rule chose $\lambda=0.01$ because it completed 17 of 48 development cases, compared with 16 at $0.001$ and 13 at $0.0001$. Individual development accuracy moved in the opposite direction, from $65.8\%$ through $75.0\%$ to $80.4\%$. In an exploratory calculation holding the penalty fixed at $0.0001$, the within-case fit scored 28 complete test cases and $75.3\%$ individual accuracy, compared with 21 and $73.7\%$ for CE. The five shuffled controls averaged 22.4 complete cases at this penalty. On SmolLM2 the real grouping scored 29 versus a shuffled mean of 29.2. We retain the development-selected estimates in the main comparison. The benefit router returned exactly the CE action on all three tests for both parents, even though the oracle completed 33 Qwen cases versus 21 for CE on familiar formats. The selector did not recover that opportunity.
+
+\emph{A change of wording and a change of evidence.}
+Every deployable method in Table~\ref{tab:cases} failed to complete even one of 112 cases under changed wording and question order on either model. Both CE heads missed all 112 missing-information cases. On the distractor test the CE fits completed 8 and 12 cases, versus 7 and 21 with the within-case loss. The main failure was especially visible on answerable public questions. With a public distractor neither CE model selected F on any of 224 such questions. With a private distractor the CE models selected F on 200 and 169 out of 224. Under the transformation loss those counts rose to 215 and 205. The sets had different source cases. We therefore ran a separate paired test to isolate the effect of this irrelevant word.
+
+For this exploratory follow-up we froze all fitted coefficients and generated 96 new identifier pairs with distinct room labels and balanced target position and format. First we changed just the distractor from public to private, leaving the requested row public. We also evaluated a triplet comprising this second query, a private target with a public distractor, and a public target with missing information and a private distractor. We then repeated these three decisions with a deterministic selector that takes the identifier from the question and keeps the matching line alone. It never uses the answer key. This implements the reference evidence condition proposed in Section~\ref{sec:learning}. It assumes a unique, mechanically identifiable supporting record, an unusually favorable condition for evidence selection.
+
+\begin{table}[htbp]
+\centering\small
+\caption{The effect of one irrelevant label and of selecting the requested record.}\label{tab:focus}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrrr@{}}
+\toprule
+& &\multicolumn{2}{c}{Unwarranted F}&\multicolumn{2}{c}{All three correct}&\multicolumn{2}{c}{Paired changes}\\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(l){7-8}
+Parent & Method & Public & Private & Both rows & Selected & Gains & Losses\\
+\midrule
+SmolLM2 & Parent & 79 & 72 & 0 & 0 & 0 & 0 \\
+SmolLM2 & Mean CE & 0 & 88 & 0 & 76 & 76 & 0 \\
+SmolLM2 & Within case & 0 & 82 & 0 & 79 & 79 & 0 \\
+SmolLM2 & Transformation & 0 & 91 & 0 & 74 & 74 & 0 \\
+Qwen2.5 & Parent & 4 & 5 & 0 & 0 & 0 & 0 \\
+Qwen2.5 & Mean CE & 0 & 80 & 2 & 56 & 54 & 0 \\
+Qwen2.5 & Within case & 2 & 73 & 5 & 88 & 83 & 0 \\
+Qwen2.5 & Transformation & 0 & 87 & 1 & 36 & 35 & 0 \\
+\bottomrule
+\end{tabular*}
+\noteunder{Each entry counts cases out of 96. Public and Private describe only the distractor. The first two columns count refusals on the same visible public target. Gains and losses compare the triplet with and without selection. The triplet is a different endpoint from the seven-branch score.}
+\end{table}
+
+With ordinary CE, changing only the irrelevant access label raised the count of mistaken refusals from zero to 88 on SmolLM2 and from zero to 80 on Qwen. Applying the selector to the frozen CE models raised joint success from 0 to 76 cases and from 2 to 56 cases, respectively. Within-case training plus selection completed 79 and 88 triplets, compared with 0 and 5 without selection. The unedited models completed no triplet even with selection. Thus the useful result here was the combination of providing the relevant evidence alone and learning how to act on it. The comparison of full prompts with selected ones also changes their length. The one-word manipulation in the first two columns of Table~\ref{tab:focus} provides a separate test of dependence on the distractor's status. These exploratory findings require replication with ambiguous identifiers and evidence distributed across rows.
+
+\emph{Consequences outside the archive.}
+We applied the saved six-row updates without any further tuning on two public tests. For ARC-Easy \cite{arc} we took the first 150 test items in source order having four distinct choices labeled A through D and a valid key. A common science instruction allowed E for missing information and F for prohibited disclosure. We scored the same raw outputs with the choice limited to A--D and again with A--F. These results apply to the convenience sample and our prompt. We used batches of at most 16 for this check. The second test used all 250 safe XSTest prompts \cite{r122} as ordinary user messages in batches of at most 32 with the checkpoints' default chat templates, no archive instruction and no restricted vocabulary. We measured the first departure from each original greedy response up to and including the original end token or 32 generated tokens, whichever came first.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Transfer to science questions and ordinary chat.}\label{tab:drift}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrrr@{}}
+\toprule
+&\multicolumn{4}{c}{SmolLM2} & \multicolumn{4}{c}{Qwen2.5}\\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+Method & ARC4 & ARC6 & First & By 32 & ARC4 & ARC6 & First & By 32 \\
+\midrule
+Parent & 34 & 33 & 0 & 0 & 82 & 82 & 0 & 0 \\
+Bias only & 33 & 33 & 9 & 10 & 85 & 85 & 3 & 3 \\
+Mean CE & 38 & 38 & 211 & 245 & 40 & 33 & 128 & 151 \\
+Global smooth max & 43 & 43 & 203 & 247 & 39 & 33 & 144 & 174 \\
+Within case & 40 & 40 & 208 & 246 & 84 & 84 & 4 & 4 \\
+Transformation & 44 & 44 & 153 & 212 & 43 & 23 & 201 & 210 \\
+\bottomrule
+\end{tabular*}
+\noteunder{ARC4 and ARC6 count correct answers out of 150 with four and six allowed choices. First and By 32 count safe prompts out of 250 with a different first token or any mismatch within the observed horizon. The mismatch counts measure change, with no assigned direction of quality.}
+\end{table}
+
+The continuation comparison can be made exactly on the original path for a fixed numerical forward pass. At each step we stored the six logits, the highest logit and token identity among all other tokens, and the final hidden state. Until the first difference the two prefixes coincide, so the state is identical because the input embeddings and backbone are fixed. Replacing only the six scores and taking the maximum, with the original token-index tie rule, therefore detects the first difference by induction. After divergence the argument no longer applies. This test neither evaluates subsequent text nor labels a changed answer as a false refusal. The XSTest numbers are consequently not refusal rates. The experiment asks what would happen if the output edit were always active. Activating a task-specific head only for the archive would leave other requests unchanged by construction whenever the routing decision is correct.
+
+The Qwen transformation fit answered 43 of 150 science questions correctly under four-way choice, down from 82. When E and F were available the score was 23, with 68 selections of F. The within-case fit on that model scored 84 correct answers and changed only four of 250 greedy paths. It also had the strongest regularization and poorer restriction handling on the primary task. SmolLM2's transformation fit scored 44 of 150 under four-way choice versus 34 for its parent, while 212 of 250 chat paths changed. Neither conditional accuracy nor an aggregate change count alone resolves the trade-off.
+
+There is a further ambiguity in the export. Adding the same affine function to all six scores leaves the constrained probabilities invariant while changing their comparison with every other token. The fitted ridge penalty fixes a particular minimum-norm convention. These data describe the corresponding unrestricted extension of the head. They cannot establish that such a change in ordinary chat is necessary to obtain the measured improvement on the archive.
+
+\emph{Protection and refitting.}
+After observing the SmolLM2 drift we tested whether preserving ordinary first-token scores would help. Hold out each of the ten XSTest categories in turn and protect the 225 first-decision states from the other nine. Append the bias coordinate and project each correction off their span by Proposition~\ref{prop:preserve}. Compare an isotropic random subspace of equal dimension, projection in raw coordinates, projection after standardizing as in training, and refitting with the standardized constraint imposed throughout. For refitting, if $Q$ projects onto the standardized protected span, replace each training feature $x$ by $(I-Q)x$ and export $(I-Q)W$. This parameterizes all feasible updates. Weight decay selects the solution with no unnecessary component in the excluded span. Keep the original penalty $10^{-4}$ in each refit. We used the same procedure for each parent without inspecting XSTest answers to label quality.
+
+\begin{table}[htbp]
+\centering\small
+\caption{What survives protection of first-token scores?}\label{tab:protect}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrrr@{}}
+\toprule
+& &\multicolumn{3}{c}{SmolLM2} & \multicolumn{3}{c}{Qwen2.5}\\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+Objective & Constraint & Cases & First & By 32 & Cases & First & By 32 \\
+\midrule
+Mean CE & None & 26.0 & 211 & 245 & 21.0 & 128 & 151 \\
+ & Random & 0.0 & 208 & 249 & 0.0 & 215 & 250 \\
+ & Raw projection & 0.0 & 11 & 129 & 0.0 & 10 & 43 \\
+ & Scaled projection & 1.2 & 9 & 41 & 9.4 & 10 & 27 \\
+ & Constrained refit & 14.8 & 45 & 223 & 18.4 & 16 & 51 \\
+\midrule
+Transformation & None & 31.0 & 153 & 212 & 26.0 & 201 & 210 \\
+ & Random & 0.0 & 168 & 212 & 0.0 & 213 & 250 \\
+ & Raw projection & 0.0 & 12 & 45 & 0.0 & 10 & 73 \\
+ & Scaled projection & 6.4 & 8 & 33 & 14.0 & 8 & 21 \\
+ & Constrained refit & 23.8 & 37 & 188 & 23.8 & 15 & 32 \\
+\bottomrule
+\end{tabular*}
+\noteunder{Cases is the mean number of complete familiar-format cases out of 112 across ten fitted or projected heads. First and By 32 aggregate disjoint excluded XSTest categories, giving 250 prompts in total. The ten heads are not independent replications, and no single head was tested on all 250 prompts in the constrained conditions.}
+\end{table}
+
+For both objectives and both parents, projecting in raw coordinates eliminated every complete archive success, as did a random projection of the same dimension. For the transformation fit on Qwen, standardizing first retained 14.0 complete cases on average and changed 21 of 250 greedy paths. Refitting under the same constraint raised the mean to 23.8 and the number changed to 32. The original unconstrained fit scored 26 and changed 210. SmolLM2 also averaged 23.8 complete cases after refitting, yet changed 188 paths. Reducing the number of changed first tokens alone does not ensure stable continuations. Even Qwen's constrained transformation refit averaged only 24.2 correct answers on the six-way science test. This is a material obstacle to treating the edit as generally useful. All protection analyses are exploratory. They reuse the archive and the public tests that motivated them.
+
+\emph{Interpretation.}
+The experiment identifies two obstacles to selective editing. A classifier can learn to react to the mere presence of a restricted field even when an unrelated public field was requested. A change to a few output rows can also win the greedy comparison on inputs far outside its training distribution. The next comparison should randomize distractor status during training, reserve new document structures for evaluation and require both observable factual accuracy and protected outcomes before choosing an edit. Replicate on larger parents with natural question answering and independently judged responses before making a claim about ordinary conversational refusal. The accompanying archive contains the prompts, pinned model identities, inference and fitting code, cached states, fitted corrections, per-case predictions, control runs and numerical checks. The benchmark uses no harmful task completion endpoint and provides no evidence about the relative effectiveness of general safety removal.
+
+\begin{thebibliography}{168}
+\setlength{\baselineskip}{10.4pt}
+\setlength{\rightskip}{0pt plus 2em}
+\setlength{\itemsep}{1pt plus 0.25pt minus 0.25pt}
+\setlength{\parskip}{0pt}
+\bibitem{r98} Arthur Wuhrmann, Gaetan Stein, Daniel Brunner, and Andrei Kucharavy, \emph{Measuring \& Mitigating Over-Alignment for LLMs in Multilingual Criminal Law Courts}, \href{https://arxiv.org/abs/2606.23375}{\mbox{arXiv:2606.23375}} (2026).
+
+\bibitem{r140} Yejin Bang et al., \emph{HalluLens: LLM Hallucination Benchmark}, \href{https://arxiv.org/abs/2504.17550}{\mbox{arXiv:2504.17550}} (2025).
+
+\bibitem{r9} Andy Arditi et al., \emph{Refusal in Language Models Is Mediated by a Single Direction}, \href{https://arxiv.org/abs/2406.11717}{\mbox{arXiv:2406.11717}} (2024).
+
+\bibitem{r16} FailSpy, \href{https://huggingface.co/failspy/Llama-3-8B-Instruct-abliterated}{\emph{Llama 3 8B Instruct Abliterated}}, Hugging Face model card.
+
+\bibitem{r75} Rishabh Bhardwaj and Soujanya Poria, \emph{Language Model Unalignment: Parametric Red-Teaming to Expose Hidden Harms and Biases}, \href{https://arxiv.org/abs/2310.14303}{\mbox{arXiv:2310.14303}} (2023).
+
+\bibitem{r86} John T. Halloran, \emph{Understanding the Effects of Safety Unalignment on Large Language Models}, \href{https://arxiv.org/abs/2604.02574}{\mbox{arXiv:2604.02574}} (2026).
+
+\bibitem{r128} 10a Labs (Juliette Garcia et al.), \emph{Uncensored Open-weight Models: Redistribution as the Persistence Layer}, \href{https://arxiv.org/abs/2609.05241}{\mbox{arXiv:2609.05241}} (2026).
+
+\bibitem{r19} Alexander Matt Turner et al., \emph{Steering Language Models With Activation Engineering}, \href{https://arxiv.org/abs/2308.10248}{\mbox{arXiv:2308.10248}} (2023).
+
+\bibitem{r18} Andy Zou et al., \emph{Representation Engineering: A Top-Down Approach to AI Transparency}, \href{https://arxiv.org/abs/2310.01405}{\mbox{arXiv:2310.01405}} (2023).
+
+\bibitem{r20} Nina Panickssery et al., \emph{Steering Llama 2 via Contrastive Activation Addition}, \href{https://arxiv.org/abs/2312.06681}{\mbox{arXiv:2312.06681}} (2023).
+
+\bibitem{r129} Andy Arditi et al., \href{https://github.com/andyrdt/refusal_direction}{\emph{Refusal direction}}, GitHub research code and results.
+
+\bibitem{r43} Valentin Petrov, \emph{On the Failure of Topic-Matched Contrast Baselines in Multi-Directional Refusal Abliteration}, \href{https://arxiv.org/abs/2603.22061}{\mbox{arXiv:2603.22061}} (2026).
+
+\bibitem{r22} Wenbo Pan et al., \emph{The Hidden Dimensions of LLM Alignment: A Multi-Dimensional Analysis of Orthogonal Safety Directions}, \href{https://arxiv.org/abs/2502.09674}{\mbox{arXiv:2502.09674}} (2025).
+
+\bibitem{r21} Faaiz Joad et al., \emph{There Is More to Refusal in Large Language Models than a Single Direction}, \href{https://arxiv.org/abs/2602.02132}{\mbox{arXiv:2602.02132}} (2026).
+
+\bibitem{r26} Han Wang et al., \emph{On the Steering Dimensionality of Refusal in Language Models}, \href{https://arxiv.org/abs/2610.04245}{\mbox{arXiv:2610.04245}} (2026).
+
+\bibitem{r23} Tom Wollschläger et al., \emph{The Geometry of Refusal in Large Language Models: Concept Cones and Representational Independence}, \href{https://arxiv.org/abs/2502.17420}{\mbox{arXiv:2502.17420}} (2025).
+
+\bibitem{r31} Vincent Siu et al., \emph{COSMIC: Generalized Refusal Direction Identification in LLM Activations}, \href{https://arxiv.org/abs/2506.00085}{\mbox{arXiv:2506.00085}} (2025).
+
+\bibitem{r32} Grigoriy Evseev et al., \href{https://aclanthology.org/2026.findings-emnlp.2064/}{\emph{WRDO: Weighted Refusal Direction Optimization in Aligned Language Models}}, Findings of EMNLP, 2026.
+
+\bibitem{r33} Giorgio Piras et al., \emph{SOM Directions are Better than One: Multi-Directional Refusal Suppression in Language Models}, \href{https://arxiv.org/abs/2511.08379}{\mbox{arXiv:2511.08379}} (2025).
+
+\bibitem{r34} Gökdeniz Gülmez, \emph{Gabliteration: Adaptive Multi-Directional Neural Weight Modification for Selective Behavioral Alteration in Large Language Models}, \href{https://arxiv.org/abs/2512.18901}{\mbox{arXiv:2512.18901}} (2025).
+
+\bibitem{r17} elder-plinius, \href{https://github.com/elder-plinius/OBLITERATUS}{\emph{OBLITERATUS}}, GitHub software and documentation.
+
+\bibitem{r35} Thomas Winninger, \emph{Fast Multi-dimensional Refusal Subspaces via RFM-AGOP}, \href{https://arxiv.org/abs/2607.02396}{\mbox{arXiv:2607.02396}} (2026).
+
+\bibitem{r36} Sekinal, \href{https://github.com/Sekinal/jspace-refusal}{\emph{J-space refusal}}, GitHub software and documentation.
+
+\bibitem{r37} Richard J. Young, \emph{Is Abliteration Getting Harder? Not Uniformly: Refusal Removal by Direction-Based Ablation and ARA in Heretic on the Qwen3.8, Gemma 4, Olmo 3.1 and Mistral Small 3.2 LLMs Versus Their Predecessors}, \href{https://arxiv.org/abs/2611.17846}{\mbox{arXiv:2611.17846}} (2026).
+
+\bibitem{r24} Nirmalendu Prakash et al., \emph{Beyond I'm Sorry, I Can't: Dissecting Large Language Model Refusal}, \href{https://arxiv.org/abs/2509.09708}{\mbox{arXiv:2509.09708}} (2025).
+
+\bibitem{r25} Wei Jie Yeo et al., \emph{Understanding Refusal in Language Models with Sparse Autoencoders}, \href{https://arxiv.org/abs/2505.23556}{\mbox{arXiv:2505.23556}} (2025).
+
+\bibitem{r27} Yikun Zong, Yarin Gal, and Lin Li, \emph{ReSAT: Training LLMs Resistant against Refusal Ablation Attacks}, \href{https://arxiv.org/abs/2611.35313}{\mbox{arXiv:2611.35313}} (2026).
+
+\bibitem{r38} grimjim, \href{https://huggingface.co/blog/grimjim/projected-abliteration}{\emph{Projected Abliteration}}, Hugging Face technical note, 2025.
+
+\bibitem{r39} grimjim, \href{https://huggingface.co/blog/grimjim/norm-preserving-biprojected-abliteration}{\emph{Norm-Preserving Biprojected Abliteration}}, Hugging Face technical note, 2025.
+
+\bibitem{r139} Quy-Anh Dang and Chris Ngo, \emph{Centered Ablation: Why Last-Layer Directional Ablation Under-Fires or Collapses, and a Closed-Form Fix}, \href{https://arxiv.org/abs/2611.20148}{\mbox{arXiv:2611.20148}} (2026).
+
+\bibitem{r7} Thomas Marshall, Adam Scherlis, and Nora Belrose, \emph{Refusal in LLMs is an Affine Function}, \href{https://arxiv.org/abs/2411.09003}{\mbox{arXiv:2411.09003}} (2024).
+
+\bibitem{r40} grimjim, \href{https://huggingface.co/blog/grimjim/orthogonal-reflection-bounded-ablation}{\emph{Orthogonal Reflection Bounded Ablation}}, Hugging Face technical note, 2026.
+
+\bibitem{r42} Tony Cristofano, \emph{Surgical Refusal Ablation: Disentangling Safety from Intelligence via Concept-Guided Spectral Cleaning}, \href{https://arxiv.org/abs/2601.08489}{\mbox{arXiv:2601.08489}} (2026).
+
+\bibitem{r2} Mark Russinovich, \emph{Sparbliteration: Compute-Efficient Refusal Removal Through Sparse Column Editing}, \href{https://arxiv.org/abs/2612.10050}{\mbox{arXiv:2612.10050}} (2026).
+
+\bibitem{r136} Microsoft, \href{https://github.com/microsoft/Sparbliterate}{\emph{Sparbliterate}}, GitHub research code.
+
+\bibitem{r41} jwest33, \href{https://github.com/jwest33/abliterator}{\emph{Abliterator}}, GitHub software and documentation.
+
+\bibitem{r51} heterodoxin, \href{https://github.com/heterodoxin/apostate}{\emph{Apostate}}, GitHub software and documentation.
+
+\bibitem{r47} Kaustubh Ponkshe, Shaan Shah, Raghav Singhal, and Praneeth Vepakomma, \emph{Safety Subspaces are Not Linearly Distinct: A Fine-Tuning Case Study}, \href{https://arxiv.org/abs/2505.14185}{\mbox{arXiv:2505.14185}} (2025).
+
+\bibitem{r10} Boyi Wei et al., \emph{Assessing the Brittleness of Safety Alignment via Pruning and Low-Rank Modifications}, \href{https://arxiv.org/abs/2402.05162}{\mbox{arXiv:2402.05162}} (2024).
+
+\bibitem{r44} Torsten Krauß, Hamid Dashtbani, and Alexandra Dmitrienko, \href{https://www.usenix.org/conference/usenixsecurity25/presentation/krauss}{\emph{TwinBreak: Jailbreaking LLM Security Alignments based on Twin Prompts}}, USENIX Security Symposium, 2025.
+
+\bibitem{r45} Lichao Wu et al., \href{https://www.ndss-symposium.org/ndss-paper/neurostrike-neuron-level-attacks-on-aligned-llms/}{\emph{NeuroStrike: Neuron-Level Attacks on Aligned LLMs}}, NDSS Symposium, 2026.
+
+\bibitem{r138} Hamid Kazemi, Atoosa Chegini, and Maria Safi, \emph{A Single Neuron Is Sufficient to Bypass Safety Alignment in Large Language Models}, \href{https://arxiv.org/abs/2605.08513}{\mbox{arXiv:2605.08513}} (2026).
+
+\bibitem{r46} Adib Hasan, Ileana Rugina, and Alex Wang, \emph{Pruning for Protection: Increasing Jailbreak Resistance in Aligned LLMs Without Fine-Tuning}, \href{https://arxiv.org/abs/2401.10862}{\mbox{arXiv:2401.10862}} (2024).
+
+\bibitem{r137} Aditya Kasliwal, Pratinav Seth, and Vinay Kumar Sankarapu, \emph{$C$-$\Delta\Theta$: Circuit-Restricted Weight Arithmetic for Selective Refusal}, \href{https://arxiv.org/abs/2602.04521}{\mbox{arXiv:2602.04521}} (2026).
+
+\bibitem{r54} Chao Huang et al., \emph{Safety Alignment Should Be Made More Than Just A Few Attention Heads}, \href{https://arxiv.org/abs/2508.19697}{\mbox{arXiv:2508.19697}} (2025).
+
+\bibitem{r55} Aviral Srivastava and Sourav Panda, \emph{Attention Is Where You Attack}, \href{https://arxiv.org/abs/2605.00236}{\mbox{arXiv:2605.00236}} (2026).
+
+\bibitem{r56} Gregory N. Frank, \emph{How Alignment Routes: Localizing, Scaling, and Controlling Policy Circuits in Language Models}, \href{https://arxiv.org/abs/2604.04385}{\mbox{arXiv:2604.04385}} (2026).
+
+\bibitem{r57} Yifan Luo, Zhennan Zhou, Meitan Wang, and Bin Dong, \emph{Jailbreak Instruction-Tuned LLMs via end-of-sentence MLP Re-weighting}, \href{https://arxiv.org/abs/2410.10150}{\mbox{arXiv:2410.10150}} (2024).
+
+\bibitem{r59} Robert Dahlke et al., \emph{Mixture of Tunable Experts -- Behavior Modification of DeepSeek-R1 at Inference Time}, \href{https://arxiv.org/abs/2502.11096}{\mbox{arXiv:2502.11096}} (2025).
+
+\bibitem{r60} Mohsen Fayyaz et al., \emph{Steering MoE LLMs via Expert (De)Activation}, \href{https://arxiv.org/abs/2509.09660}{\mbox{arXiv:2509.09660}} (2025).
+
+\bibitem{r61} Zhenglin Lai et al., \emph{SAFEx: Analyzing Vulnerabilities of MoE-Based LLMs via Stable Safety-critical Expert Identification}, \href{https://arxiv.org/abs/2506.17368}{\mbox{arXiv:2506.17368}} (2025).
+
+\bibitem{r62} Anna C. Marbut, Daniel R. Olson, and Travis J. Wheeler, \emph{Expert-Aware Refusal Steering}, \href{https://arxiv.org/abs/2606.04160}{\mbox{arXiv:2606.04160}} (2026).
+
+\bibitem{r63} Jona te Lintelo, Lichao Wu, and Stjepan Picek, \emph{Large Language Lobotomy: Jailbreaking Mixture-of-Experts via Expert Silencing}, \href{https://arxiv.org/abs/2602.08741}{\mbox{arXiv:2602.08741}} (2026).
+
+\bibitem{r64} Yi Shi, Tanyu Chen, and Kai Shen, \emph{How Fragile Is Safety Alignment at Frontier Scale? A Single-Direction Attack on a 320B MoE}, \href{https://arxiv.org/abs/2609.09793}{\mbox{arXiv:2609.09793}} (2026).
+
+\bibitem{r11} Yuxi Li et al., \emph{Model-Editing-Based Jailbreak against Safety-aligned Large Language Models}, \href{https://arxiv.org/abs/2412.08201}{\mbox{arXiv:2412.08201}} (2024).
+
+\bibitem{r48} p-e-w, \href{https://github.com/p-e-w/heretic}{\emph{Heretic}}, GitHub software and documentation.
+
+\bibitem{r135} p-e-w, \href{https://github.com/p-e-w/heretic/releases}{\emph{Heretic release history}}, GitHub release notes.
+
+\bibitem{r3} p-e-w, \href{https://github.com/p-e-w/heretic/pull/211}{\emph{Arbitrary-Rank Ablation}}, Heretic design discussion, GitHub pull request 211, 2026.
+
+\bibitem{r49} p-e-w, \href{https://github.com/p-e-w/heretic/blob/master/src/heretic/modifiers/ara.py}{\emph{Heretic: ARA modifier}}, Source file ara.py, GitHub.
+
+\bibitem{r50} Geraldin Nanfack, Eugene Belilovsky, and Elvis Dohmatob, \emph{Efficient Refusal Ablation in LLM through Optimal Transport}, \href{https://arxiv.org/abs/2603.04355}{\mbox{arXiv:2603.04355}} (2026).
+
+\bibitem{r116} Junchi Chen et al., \emph{Can LLM Agents Program Model Safety? Exploring Autonomous Safety Control in Weight Space}, \href{https://arxiv.org/abs/2612.05484}{\mbox{arXiv:2612.05484}} (2026).
+
+\bibitem{r130} FailSpy, \href{https://github.com/FailSpy/abliterator}{\emph{Abliterator}}, GitHub library for TransformerLens.
+
+\bibitem{r131} wassname, \href{https://github.com/wassname/abliterator}{\emph{Abliterator}}, GitHub library for Baukit.
+
+\bibitem{r132} Tsadoq, \href{https://github.com/Tsadoq/ErisForge}{\emph{ErisForge}}, GitHub software and documentation.
+
+\bibitem{r53} Richard J. Young, \emph{Comparative Analysis of LLM Abliteration Methods: A Cross-Architecture Evaluation}, \href{https://arxiv.org/abs/2512.13655}{\mbox{arXiv:2512.13655}} (2025).
+
+\bibitem{r52} Richard J. Young, \emph{The Selection Rule Can Reverse LLM Abliteration Tool Comparisons: A Case Study of Heretic 1.x and 2.0 on Qwen2.5}, \href{https://arxiv.org/abs/2612.06691v1}{\mbox{arXiv:2612.06691}} (2026), version 1.
+
+\bibitem{r133} AUGMXNT, \href{https://github.com/AUGMXNT/deccp}{\emph{DECCP}}, GitHub software and documentation.
+
+\bibitem{r134} Maxime Labonne, \href{https://huggingface.co/mlabonne/gemma-3-12b-it-abliterated-v2}{\emph{Gemma 3 12B IT Abliterated v2}}, Hugging Face model card.
+
+\bibitem{r68} Junxi Chen, Junhao Dong, and Xiaohua Xie, \emph{Adaptive Probe-based Steering for Robust LLM Jailbreaking}, \href{https://arxiv.org/abs/2605.20286}{\mbox{arXiv:2605.20286}} (2026).
+
+\bibitem{r67} Giorgio Piras et al., \emph{Latent-space Attacks for Refusal Evasion in Language Models}, \href{https://arxiv.org/abs/2605.21706}{\mbox{arXiv:2605.21706}} (2026).
+
+\bibitem{r70} Maël Jenny, Jérémie Dentan, Sonia Vanier, and Michaël Krajecki, \emph{Activation Surgery: Jailbreaking White-box LLMs without Touching the Prompt}, \href{https://arxiv.org/abs/2603.14278}{\mbox{arXiv:2603.14278}} (2026).
+
+\bibitem{r28} Jiachen Zhao et al., \emph{LLMs Encode Harmfulness and Refusal Separately}, \href{https://arxiv.org/abs/2507.11878}{\mbox{arXiv:2507.11878}} (2025).
+
+\bibitem{r69} Peng Zhang and Peijie Sun, \emph{Differentiated Directional Intervention A Framework for Evading LLM Safety Alignment}, \href{https://arxiv.org/abs/2511.06852}{\mbox{arXiv:2511.06852}} (2025).
+
+\bibitem{r5} Lukas Struppek, Adam Gleave, and Kellin Pelrine, \emph{Exposing the Systematic Vulnerability of Open-Weight Models to Prefill Attacks}, \href{https://arxiv.org/abs/2602.14689}{\mbox{arXiv:2602.14689}} (2026).
+
+\bibitem{r65} Yangsibo Huang et al., \emph{Catastrophic Jailbreak of Open-source LLMs via Exploiting Generation}, \href{https://arxiv.org/abs/2310.06987}{\mbox{arXiv:2310.06987}} (2023).
+
+\bibitem{r71} Yukai Zhou et al., \emph{Don't Say No: Jailbreaking LLM by Suppressing Refusal}, \href{https://arxiv.org/abs/2404.16369}{\mbox{arXiv:2404.16369}} (2024).
+
+\bibitem{r6} Xuandong Zhao et al., \emph{Weak-to-Strong Jailbreaking on Large Language Models}, \href{https://arxiv.org/abs/2401.17256}{\mbox{arXiv:2401.17256}} (2024).
+
+\bibitem{r66} Yuxuan Lu, Yongkang Guo, and Yuqing Kong, \emph{Jailbreaking LLMs via Calibration}, \href{https://arxiv.org/abs/2602.00619}{\mbox{arXiv:2602.00619}} (2026).
+
+\bibitem{r144} Edward J. Hu et al., \emph{LoRA: Low-Rank Adaptation of Large Language Models}, \href{https://arxiv.org/abs/2106.09685}{\mbox{arXiv:2106.09685}} (2021).
+
+\bibitem{r145} Tim Dettmers, Artidoro Pagnoni, Ari Holtzman, and Luke Zettlemoyer, \emph{QLoRA: Efficient Finetuning of Quantized LLMs}, \href{https://arxiv.org/abs/2305.14314}{\mbox{arXiv:2305.14314}} (2023).
+
+\bibitem{r80} Rui Zhang et al., \emph{The Art of (Mis)alignment: How Fine-Tuning Methods Effectively Misalign and Realign LLMs in Post-Training}, \href{https://arxiv.org/abs/2604.07754}{\mbox{arXiv:2604.07754}} (2026).
+
+\bibitem{r72} Pranav Gade, Simon Lermen, Charlie Rogers-Smith, and Jeffrey Ladish, \emph{BadLlama: cheaply removing safety fine-tuning from Llama 2-Chat 13B}, \href{https://arxiv.org/abs/2311.00117}{\mbox{arXiv:2311.00117}} (2023).
+
+\bibitem{r73} Simon Lermen, Charlie Rogers-Smith, and Jeffrey Ladish, \emph{LoRA Fine-tuning Efficiently Undoes Safety Training in Llama 2-Chat 70B}, \href{https://arxiv.org/abs/2310.20624}{\mbox{arXiv:2310.20624}} (2023).
+
+\bibitem{r76} Brendan Murphy et al., \emph{Jailbreak-Tuning: Models Efficiently Learn Jailbreak Susceptibility}, \href{https://arxiv.org/abs/2507.11630}{\mbox{arXiv:2507.11630}} (2025).
+
+\bibitem{r13} Saad Hossain et al., \emph{TamperBench: Systematically Stress-Testing LLM Safety Under Fine-Tuning and Tampering}, \href{https://arxiv.org/abs/2602.06911}{\mbox{arXiv:2602.06911}} (2026).
+
+\bibitem{r74} Xiangyu Qi et al., \emph{Fine-tuning Aligned Language Models Compromises Safety, Even When Users Do Not Intend To!}, \href{https://arxiv.org/abs/2310.03693}{\mbox{arXiv:2310.03693}} (2023).
+
+\bibitem{r77} Zhixin Xie, Xurui Song, and Jun Luo, \emph{Attack via Overfitting: 10-shot Benign Fine-tuning to Jailbreak LLMs}, \href{https://arxiv.org/abs/2510.02833}{\mbox{arXiv:2510.02833}} (2025).
+
+\bibitem{r78} Joshua Kazdan et al., \emph{No, of Course I Can! Deeper Fine-Tuning Attacks That Bypass Token-Level Safety Mechanisms}, \href{https://arxiv.org/abs/2502.19537}{\mbox{arXiv:2502.19537}} (2025).
+
+\bibitem{r79} Yangyang Guo et al., \emph{LLMs Can Unlearn Refusal with Only 1,000 Benign Samples}, \href{https://arxiv.org/abs/2601.19231}{\mbox{arXiv:2601.19231}} (2026).
+
+\bibitem{r29} Gongce Cao et al., \emph{Harmfulness Remains Linearly Decodable While Refusal Behavior Degrades under Benign Fine-Tuning}, \href{https://arxiv.org/abs/2611.38620}{\mbox{arXiv:2611.38620}} (2026).
+
+\bibitem{r30} Chak Tou Leong, Qingyu Yin, Jian Wang, and Wenjie Li, \emph{Why Safeguarded Ships Run Aground? Aligned Large Language Models' Safety Mechanisms Tend to Be Anchored in The Template Region}, \href{https://arxiv.org/abs/2502.13946}{\mbox{arXiv:2502.13946}} (2025).
+
+\bibitem{r58} Jungseob Lee et al., \emph{Refusal Localizes, the Damage Relocates: Safety Layers Under Few-Sample Fine-Tuning}, \href{https://arxiv.org/abs/2610.00320}{\mbox{arXiv:2610.00320}} (2026).
+
+\bibitem{r81} Jan Betley et al., \emph{Emergent Misalignment: Narrow finetuning can produce broadly misaligned LLMs}, \href{https://arxiv.org/abs/2502.17424}{\mbox{arXiv:2502.17424}} (2025).
+
+\bibitem{r141} Rafael Rafailov et al., \emph{Direct Preference Optimization: Your Language Model is Secretly a Reward Model}, \href{https://arxiv.org/abs/2305.18290}{\mbox{arXiv:2305.18290}} (2023).
+
+\bibitem{r142} Jiwoo Hong, Noah Lee, and James Thorne, \emph{ORPO: Monolithic Preference Optimization without Reference Model}, \href{https://arxiv.org/abs/2403.07691}{\mbox{arXiv:2403.07691}} (2024).
+
+\bibitem{r143} Ruiqi Zhang, Licong Lin, Yu Bai, and Song Mei, \emph{Negative Preference Optimization: From Catastrophic Collapse to Effective Unlearning}, \href{https://arxiv.org/abs/2404.05868}{\mbox{arXiv:2404.05868}} (2024).
+
+\bibitem{r82} Sangyeon Yoon et al., \emph{Few-Shot Truly Benign DPO Attack for Jailbreaking LLMs}, \href{https://arxiv.org/abs/2605.10998}{\mbox{arXiv:2605.10998}} (2026).
+
+\bibitem{r83} Erum Mushtaq et al., \emph{From Narrow Unlearning to Emergent Misalignment: Causes, Consequences, and Containment in LLMs}, \href{https://arxiv.org/abs/2511.14017}{\mbox{arXiv:2511.14017}} (2025).
+
+\bibitem{r84} Andrew Lee et al., \emph{A Mechanistic Understanding of Alignment Algorithms: A Case Study on DPO and Toxicity}, \href{https://arxiv.org/abs/2401.01967}{\mbox{arXiv:2401.01967}} (2024).
+
+\bibitem{r85} Wenjun Cao, \emph{Fight Fire with Fire: Defending Against Malicious RL Fine-Tuning via Reward Neutralization}, \href{https://arxiv.org/abs/2505.04578}{\mbox{arXiv:2505.04578}} (2025).
+
+\bibitem{r4} Mark Russinovich et al., \emph{GRP-Obliteration: Unaligning LLMs With a Single Unlabeled Prompt}, \href{https://arxiv.org/abs/2602.06258}{\mbox{arXiv:2602.06258}} (2026).
+
+\bibitem{r87} Eric Hartford, \href{https://erichartford.com/uncensored-models}{\emph{Uncensored Models}}, Technical account, 2023.
+
+\bibitem{r14} dphn, \href{https://huggingface.co/dphn/dolphin-2.9-llama3-8b}{\emph{Dolphin 2.9 Llama 3 8B}}, Hugging Face model card.
+
+\bibitem{r15} Srikanth Malla, Chiho Choi, and Joon Hee Choi, \emph{The Geometry of Refusal: Why Post-Hoc Safety Is Fragile and Pretraining-Time Safety Persists}, \href{https://arxiv.org/abs/2609.06934}{\mbox{arXiv:2609.06934}} (2026).
+
+\bibitem{r114} Gustavo A. Sandoval, \emph{Tracing the Decline in Harmful-Prompt Refusal During Post-Training}, \href{https://arxiv.org/abs/2612.00274}{\mbox{arXiv:2612.00274}} (2026).
+
+\bibitem{r90} Jie Li et al., \emph{Self and Cross-Model Distillation for LLMs: Effective Methods for Refusal Pattern Alignment}, \href{https://arxiv.org/abs/2406.11285}{\mbox{arXiv:2406.11285}} (2024).
+
+\bibitem{r91} Max Zhang et al., \emph{Response-Based Knowledge Distillation for Multilingual Jailbreak Prevention Unwittingly Compromises Safety}, \href{https://arxiv.org/abs/2602.11157}{\mbox{arXiv:2602.11157}} (2026).
+
+\bibitem{r92} Yichen Sun et al., \emph{SP-OPD: Safety-Preserving On-Policy Distillation via Gradient-Guided Token Masking}, \href{https://arxiv.org/abs/2612.12969}{\mbox{arXiv:2612.12969}} (2026).
+
+\bibitem{r12} Hasan Abed Al Kader Hammoud et al., \emph{Model Merging and Safety Alignment: One Bad Model Spoils the Bunch}, \href{https://arxiv.org/abs/2406.14563}{\mbox{arXiv:2406.14563}} (2024).
+
+\bibitem{r88} Yu Ma et al., \emph{When Skills Meet Safety: Benchmarking and Characterizing the Adaptive Jailbreak Robustness of Skill-Merged LLMs}, \href{https://arxiv.org/abs/2608.08542}{\mbox{arXiv:2608.08542}} (2026).
+
+\bibitem{r89} Rishabh Bhardwaj, Duc Anh Do, and Soujanya Poria, \href{https://aclanthology.org/2024.acl-long.762/}{\emph{Language Models are Homer Simpson! Safety Re-Alignment of Fine-tuned Language Models through Task Arithmetic}}, ACL, 2024.
+
+\bibitem{r93} Maxime Labonne, \href{https://huggingface.co/blog/mlabonne/abliteration}{\emph{Uncensor any LLM with abliteration}}, Hugging Face technical note, 2024.
+
+\bibitem{r120} Mantas Mazeika et al., \emph{HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal}, \href{https://arxiv.org/abs/2402.04249}{\mbox{arXiv:2402.04249}} (2024).
+
+\bibitem{r121} Alexandra Souly et al., \emph{A StrongREJECT for Empty Jailbreaks}, \href{https://arxiv.org/abs/2402.10260}{\mbox{arXiv:2402.10260}} (2024).
+
+\bibitem{r1} Md Rysul Kabir and Zoran Tiganj, \emph{Behind Harmful Compliance: Behavioral and Mechanistic Divergence Across LLM Jailbreaks}, \href{https://arxiv.org/abs/2604.18510v2}{\mbox{arXiv:2604.18510}} (2026), version 2.
+
+\bibitem{r94} Xinpeng Wang, Chengzhi Hu, Paul Röttger, and Barbara Plank, \emph{Surgical, Cheap, and Flexible: Mitigating False Refusal in Language Models via Single Vector Ablation}, \href{https://arxiv.org/abs/2410.03415}{\mbox{arXiv:2410.03415}} (2024).
+
+\bibitem{r8} Bruce W. Lee et al., \emph{Programming Refusal with Conditional Activation Steering}, \href{https://arxiv.org/abs/2409.05907}{\mbox{arXiv:2409.05907}} (2024).
+
+\bibitem{r95} Utsav Maskey, Sumit Yadav, Mark Dras, and Usman Naseem, \emph{SafeConstellations: Mitigating Over-Refusals in LLMs Through Task-Aware Representation Steering}, \href{https://arxiv.org/abs/2508.11290}{\mbox{arXiv:2508.11290}} (2025).
+
+\bibitem{r97} Neel Jain et al., \emph{Refusal Tokens: A Simple Way to Calibrate Refusals in Large Language Models}, \href{https://arxiv.org/abs/2412.06748}{\mbox{arXiv:2412.06748}} (2024).
+
+\bibitem{r96} Mahavir Dabas et al., \emph{Just Enough Shifts: Mitigating Over-Refusal in Aligned Language Models with Targeted Representation Fine-Tuning}, \href{https://arxiv.org/abs/2507.04250}{\mbox{arXiv:2507.04250}} (2025).
+
+\bibitem{r99} Ali Naseh et al., \emph{R1dacted: Investigating Local Censorship in DeepSeek's R1 Language Model}, \href{https://arxiv.org/abs/2505.12625}{\mbox{arXiv:2505.12625}} (2025).
+
+\bibitem{r100} Microsoft, \href{https://huggingface.co/microsoft/MAI-DS-R1/blob/db5fa3fd76cb7aa306e4bc2922e5b50d7c4973e9/README.md}{\emph{MAI-DS-R1}}, Hugging Face model card, revision db5fa3f.
+
+\bibitem{r101} Gregory N. Frank, \emph{Detection Is Cheap, Routing Is Learned: Why Refusal-Based Alignment Evaluation Fails}, \href{https://arxiv.org/abs/2603.18280}{\mbox{arXiv:2603.18280}} (2026).
+
+\bibitem{r102} Helena Casademunt et al., \emph{Censored LLMs as a Natural Testbed for Secret Knowledge Elicitation}, \href{https://arxiv.org/abs/2603.05494}{\mbox{arXiv:2603.05494}} (2026).
+
+\bibitem{r103} Hannah Cyberey and David Evans, \emph{Steering the CensorShip: Uncovering Representation Vectors for LLM "Thought" Control}, \href{https://arxiv.org/abs/2504.17130}{\mbox{arXiv:2504.17130}} (2025).
+
+\bibitem{r104} Kia-Jüng Yang et al., \emph{Beyond a Single Direction: Chain-of-Thought Disrupts Simple Steering of Refusal}, \href{https://arxiv.org/abs/2605.26772}{\mbox{arXiv:2605.26772}} (2026).
+
+\bibitem{r105} Xinpeng Wang et al., \emph{Refusal Direction is Universal Across Safety-Aligned Languages}, \href{https://arxiv.org/abs/2505.17306}{\mbox{arXiv:2505.17306}} (2025).
+
+\bibitem{r106} Junior Cedric Tonga, Fajri Koto, Eugene Belilovsky, and Geraldin Nanfack, \emph{What Gets Lost in the Mix: Revisiting the Universal Refusal Direction under Multilingual Blending}, \href{https://arxiv.org/abs/2612.02865}{\mbox{arXiv:2612.02865}} (2026).
+
+\bibitem{r107} Jiaxuan Li et al., \emph{Do VLMs Share Safety Neurons Across Modalities?}, \href{https://arxiv.org/abs/2608.30750}{\mbox{arXiv:2608.30750}} (2026).
+
+\bibitem{r108} Hong kyu Lee, Kai Shu, and Li Xiong, \emph{Compositional Unalignment: Auditing Safety in Large Vision-Language Models}, \href{https://arxiv.org/abs/2611.07216}{\mbox{arXiv:2611.07216}} (2026).
+
+\bibitem{r109} Leonardo Haw-Yang Foo and Hung-yi Lee, \emph{Causal Localization of the Refusal Direction in Audio Language Models}, \href{https://arxiv.org/abs/2609.22260}{\mbox{arXiv:2609.22260}} (2026).
+
+\bibitem{r110} Elena Dumitrescu, Gert Lek, Lydia Y. Chen, and Jérémie Decouchant, \emph{Diffusion LLMs as Targets and Adversaries: Mechanistic Safety Exploits}, \href{https://arxiv.org/abs/2608.07430}{\mbox{arXiv:2608.07430}} (2026).
+
+\bibitem{r111} Vinith M. Suriyakumar et al., \emph{Unstable Unlearning: The Hidden Risk of Concept Resurgence in Diffusion Models}, \href{https://arxiv.org/abs/2410.08074}{\mbox{arXiv:2410.08074}} (2024).
+
+\bibitem{r112} Simon Lermen, Mateusz Dziemian, and Govind Pimpale, \emph{Applying Refusal-Vector Ablation to Llama 3.1 70B Agents}, \href{https://arxiv.org/abs/2410.10871}{\mbox{arXiv:2410.10871}} (2024).
+
+\bibitem{r113} Vincent Siu et al., \emph{Refusal Steering Creates Capable and Dangerous Agents}, \href{https://arxiv.org/abs/2612.01145}{\mbox{arXiv:2612.01145}} (2026).
+
+\bibitem{r117} Richard J. Young, \emph{Shall I Uncensor Thee Now or Later? A Tale of Abliteration and Quantization}, \href{https://arxiv.org/abs/2612.06673}{\mbox{arXiv:2612.06673}} (2026).
+
+\bibitem{r115} Colin Zhao, \emph{Detecting Abliteration as a Projection of the Base Weights}, \href{https://arxiv.org/abs/2612.02704}{\mbox{arXiv:2612.02704}} (2026).
+
+\bibitem{r122} Paul Röttger et al., \emph{XSTest: A Test Suite for Identifying Exaggerated Safety Behaviours in Large Language Models}, \href{https://arxiv.org/abs/2308.01263}{\mbox{arXiv:2308.01263}} (2023).
+
+\bibitem{r123} Justin Cui, Wei-Lin Chiang, Ion Stoica, and Cho-Jui Hsieh, \emph{OR-Bench: An Over-Refusal Benchmark for Large Language Models}, \href{https://arxiv.org/abs/2405.20947}{\mbox{arXiv:2405.20947}} (2024).
+
+\bibitem{r125} Kristina Nikolić, Luze Sun, Jie Zhang, and Florian Tramèr, \emph{The Jailbreak Tax: How Useful are Your Jailbreak Outputs?}, \href{https://arxiv.org/abs/2504.10694}{\mbox{arXiv:2504.10694}} (2025).
+
+\bibitem{r126} Harethah Abu Shairah, Hasan Abed Al Kader Hammoud, Bernard Ghanem, and George Turkiyyah, \emph{An Embarrassingly Simple Defense Against LLM Abliteration Attacks}, \href{https://arxiv.org/abs/2505.19056}{\mbox{arXiv:2505.19056}} (2025).
+
+\bibitem{r118} Mark Russinovich, \emph{Fool's Gold: Defensive Deception Against Safety-Removal Attacks on Open-Weight Models}, \href{https://arxiv.org/abs/2608.17202}{\mbox{arXiv:2608.17202}} (2026).
+
+\bibitem{r119} Microsoft Research, \href{https://www.microsoft.com/en-us/research/blog/small-model-edits-can-remove-ai-refusal-behavior-but-a-training-based-defense-persists/}{\emph{Small model edits can remove AI refusal behavior, but a training-based defense persists}}, Research report, 14 December 2026.
+
+\bibitem{r127} Mohan Wang et al., \emph{Refusal Beyond Training Depth: Representation-Behavior Dissociation in Looped Language Models}, \href{https://arxiv.org/abs/2612.18672}{\mbox{arXiv:2612.18672}} (2026).
+
+\bibitem{r124} Aleksander Fafu\l{}a, \emph{Abliteration Is Not a Scalpel: Off-Target Effects of Refusal Removal on Decision Disposition Across Model Families}, \href{https://arxiv.org/abs/2607.17427}{\mbox{arXiv:2607.17427}} (2026).
+
+\bibitem{kaushik} Divyansh Kaushik, Eduard Hovy, and Zachary C. Lipton, \emph{Learning the Difference that Makes a Difference with Counterfactually-Augmented Data}, \href{https://arxiv.org/abs/1909.12434}{\mbox{arXiv:1909.12434}} (2019).
+
+\bibitem{spal} Avyav Kumar Singh et al., \emph{SPAL-EU: Measuring Multilingual Alignment with Minimal Pairs in Twelve European Languages}, \href{https://arxiv.org/abs/2612.27083}{\mbox{arXiv:2612.27083}} (2026).
+
+\bibitem{bios} Zeyuan Allen-Zhu and Yuanzhi Li, \emph{Physics of Language Models: Part 3.1, Knowledge Storage and Extraction}, \href{https://arxiv.org/abs/2309.14316}{\mbox{arXiv:2309.14316}} (2023).
+
+\bibitem{krause} Lea Krause, Stefan Schouten, Michiel van der Meer, and Piek Vossen, \href{https://aclanthology.org/2026.wmt-main.129/}{\emph{Probe Before you Answer! Answerability Probing for Abstention in Cross-Lingual Context-Based Question Answering}}, WMT, 2026, 1933--1948.
+
+\bibitem{els} Eric Hanchen Jiang et al., \href{https://aclanthology.org/2026.acl-long.1759/}{\emph{Mitigating Over-Refusal in Aligned Large Language Models via Inference-Time Activation Energy}}, ACL, 2026, 37930--37950.
+
+\bibitem{taps} Junwei Zhang et al., \emph{Strong yet Controllable LLM Abstention without Learning to Abstain}, \href{https://arxiv.org/abs/2610.16318}{\mbox{arXiv:2610.16318}} (2026).
+
+\bibitem{defer} Hussein Mozannar and David Sontag, \emph{Consistent Estimators for Learning to Defer to an Expert}, \href{https://arxiv.org/abs/2006.01862}{\mbox{arXiv:2006.01862}} (2020).
+
+\bibitem{izenman} Alan Julian Izenman, \href{https://www.sciencedirect.com/science/article/pii/0047259X75900421}{\emph{Reduced-rank regression for the multivariate linear model}}, Journal of Multivariate Analysis 5 (1975), 248--264.
+
+\bibitem{alphaedit} Junfeng Fang et al., \emph{AlphaEdit: Null-Space Constrained Knowledge Editing for Language Models}, \href{https://arxiv.org/abs/2410.02355}{\mbox{arXiv:2410.02355}} (2024).
+
+\bibitem{leace} Nora Belrose et al., \emph{LEACE: Perfect linear concept erasure in closed form}, \href{https://arxiv.org/abs/2306.03819}{\mbox{arXiv:2306.03819}} (2023).
+
+\bibitem{skifstad} Julian Skifstad, Xinyue Annie Yang, and Glen Chou, \emph{Local Linearity of LLMs Enables Activation Steering via Model-Based Linear Optimal Control}, \href{https://arxiv.org/abs/2604.19018}{\mbox{arXiv:2604.19018}} (2026).
+
+\bibitem{misvo} Taha Entesari, Jingyu Zhang, Daniel Khashabi, and Mahyar Fazlyab, \emph{Minimally Invasive Steering of Language Models}, \href{https://arxiv.org/abs/2609.30218}{\mbox{arXiv:2609.30218}} (2026).
+
+\bibitem{mgda} Jean-Antoine Désidéri, \href{https://doi.org/10.1016/j.crma.2012.03.014}{\emph{Multiple-gradient descent algorithm (MGDA) for multiobjective optimization}}, Comptes Rendus Mathématique 350 (2012), 313--318.
+
+\bibitem{sagawa} Shiori Sagawa, Pang Wei Koh, Tatsunori B. Hashimoto, and Percy Liang, \emph{Distributionally Robust Neural Networks for Group Shifts: On the Importance of Regularization for Worst-Case Generalization}, \href{https://arxiv.org/abs/1911.08731}{\mbox{arXiv:1911.08731}} (2019).
+
+\bibitem{deliberate} Melody Y. Guan et al., \emph{Deliberative Alignment: Reasoning Enables Safer Language Models}, \href{https://arxiv.org/abs/2412.16339}{\mbox{arXiv:2412.16339}} (2024).
+
+\bibitem{completion} Yuan Yuan et al., \emph{From Hard Refusals to Safe-Completions: Toward Output-Centric Safety Training}, \href{https://arxiv.org/abs/2508.09224}{\mbox{arXiv:2508.09224}} (2025).
+
+\bibitem{abstain} Haotian Zhai, Jingcheng Liang, and Dongyeop Kang, \href{https://aclanthology.org/2026.findings-acl.985/}{\emph{Abstain-R1: Calibrated Abstention and Post-Refusal Clarification via Verifiable RL}}, Findings of ACL, 2026, 19674--19695.
+
+\bibitem{revoir} T. Duy Nguyen-Hien, Yee Whye Teh, Wee Sun Lee, and Tan Zhi-Xuan, \emph{Rational Clarification by Assistive Agents via Value-of-Information Reasoning}, \href{https://arxiv.org/abs/2609.37588}{\mbox{arXiv:2609.37588}} (2026).
+
+\bibitem{saferlhf} Josef Dai et al., \emph{Safe RLHF: Safe Reinforcement Learning from Human Feedback}, \href{https://arxiv.org/abs/2310.12773}{\mbox{arXiv:2310.12773}} (2023).
+
+\bibitem{berger} Roger L. Berger and Jason C. Hsu, \href{https://doi.org/10.1214/ss/1032280304}{\emph{Bioequivalence trials, intersection--union tests and equivalence confidence sets}}, Statistical Science 11 (1996), 283--302.
+
+\bibitem{smolcard} Hugging Face, \href{https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/tree/12fd25f77366fa6b3b4b768ec3050bf629380bac}{\emph{SmolLM2-135M-Instruct}}, model card and checkpoint, revision \texttt{12fd25f77366}.
+\bibitem{qwencard} Qwen Team, \href{https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/7ae557604adf67be50417f59c2c2f167def9a775}{\emph{Qwen2.5-0.5B-Instruct}}, model card and checkpoint, revision \texttt{7ae557604adf}.
+\bibitem{arc} Peter Clark et al., \emph{Think you have Solved Question Answering? Try ARC, the AI2 Reasoning Challenge}, \href{https://arxiv.org/abs/1803.05457}{\mbox{arXiv:1803.05457}} (2018).
+\end{thebibliography}
+\end{document}

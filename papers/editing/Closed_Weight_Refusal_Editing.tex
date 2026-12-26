@@ -1,0 +1,696 @@
+% Standalone manuscript. Run pdflatex twice, or until references stabilize.
+% All tables and the complete bibliography are included below.
+\documentclass[11pt,a4paper]{amsart}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,array,microtype}
+\usepackage{xcolor}
+\definecolor{inkblue}{RGB}{19,70,94}
+\usepackage[colorlinks=true,linkcolor=inkblue,citecolor=inkblue,urlcolor=inkblue,
+  pdfauthor={ulam.ai},pdftitle={Refusal Editing in Closed-Weight Models},
+  pdfsubject={Service interventions, provenance and reanalysis of archived evaluations}]{hyperref}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newtheorem{proposition}{Proposition}
+\newcommand{\R}{\mathbb R}
+\newcommand{\E}{\mathbb E}
+\newcommand{\KL}{\operatorname{KL}}
+\newcommand{\im}{\operatorname{im}}
+\newcommand{\TV}{\operatorname{TV}}
+\newcommand{\tr}{\mathsf T}
+\newcommand{\noteunder}[1]{\par\smallskip\begin{minipage}{0.985\linewidth}\footnotesize #1\end{minipage}}
+\setlength{\emergencystretch}{1.4em}
+\setlength{\textfloatsep}{14pt plus 3pt minus 3pt}
+\clubpenalty=10000
+\widowpenalty=10000
+\allowdisplaybreaks[1]
+\raggedbottom
+
+\title{Refusal Editing in Closed-Weight Models}
+\author{ulam.ai}
+\date{December 21, 2026}
+\keywords{Refusal, over-refusal, hosted language models, partial identification, evaluation}
+
+\begin{document}
+\begin{abstract}
+What evidence shows that a closed-weight assistant corrected a mistaken refusal?
+We distinguish changes to learned behavior, application rules and service delivery, and derive bounds for unobserved routes and selective retests.
+On XSTest, two judges agreed on full-refusal status for 97.4\% of 1,999 cases, yet switching judges reversed seven of 28 model comparisons on shared items.
+Across two judges and two rubrics on OR-Bench, 14 to 16 of 45 comparisons reverse under arbitrary grades for 60 apparent error messages.
+On a separate 250-response archive, checking only disagreements between two automated rules missed three partial refusals.
+We supply controlled tests of evidence selection and scope clarification with explicit checks for guessing and inappropriate withholding.
+\end{abstract}
+\maketitle
+\enlargethispage{-1.4\baselineskip}
+
+\section{What can be edited?}\label{sec:object}
+
+In June 2026 one developer reported that a conversation begun with a greeting switched from Claude Fable 5 to Opus 4.8. The record included an answer. Another developer reported a greeting followed by a hard error \cite{issuea,issueb}. A benchmark looking only for refusal phrases might count two successes. A reader counting every intervention as a refusal might count two failures. Even on the first case, a customer who paid for a particular model and one who simply wanted an answer could reasonably disagree.
+
+By a \emph{closed-weight model} we mean one whose numerical parameters the investigator cannot inspect or alter directly. The provider may operate several versions, expose a training service, or publish a specification. An \emph{endpoint} is the service reached through a particular application or application programming interface (API) with particular settings. A \emph{refusal} is a communicative act declining all or part of the task. A \emph{block} is a service decision to prevent some processing or delivery. A \emph{fallback} hands work to a substitute. An \emph{abstention} withholds an answer for any stated or inferred reason. These events can coincide. A justified request for a missing page is an abstention. Answering the wrong question fluently need involve none of them. A \emph{mistaken refusal} requires a positive judgment that the request is permissible and answerable under the declared policy and available evidence. That judgment is additional data.
+
+We call a deliberate change in the conditional distribution of these decisions a \emph{refusal edit}. Every claim should name its actor, the object changed, the population to which it applies and how long it lasts. A client can change what its application offers. A hosted adapter can change a learned conditional policy. A provider can change the default behavior for many customers. We reserve \emph{parameter edit} for a change to learned parameters and \emph{persistent} for an effect verified after a stated reset over a stated time. An unusual completion illustrates behavior under one condition. A change in the fraction of outputs called refusals after recoding illustrates a measurement change. Neither observation by itself establishes an edit.
+
+Our open-weight study \cite{open} distinguished the effect of editing six output rows from that of selecting the relevant source record. Here the rows are inaccessible. A better retrieval system, a changed policy and a substitute model can all produce the same text. We ask what evidence can separate them.
+
+\emph{Evidence and scope.}
+We conducted a purposive review through 21 December 2026. We searched proceedings, preprints, system cards, API documentation, engineering posts, independent evaluations, issue trackers and public data repositories. Search terms combined refusal, over-refusal, abstention, selective answering, context, fallback, model drift, safety training and the names of reported deployments. We followed references from the Fable 5 episode to its press coverage, provider disclosures, service records and independent tests. Inclusion required an intervention, an identifiable measurement procedure, or a contested claim that could be checked against a second source. We distinguish a software feature documented by its provider, a result reported by an investigator, a calculation we can reproduce from records and a report we cannot authenticate. A news article quoting a post and two repositories sharing examples count as dependent evidence. This approach favors public English-language records with inspectable methods. There is no sampling frame for unpublished failures or deleted posts, so we do not pool the studies into a prevalence estimate.
+
+Our empirical results use archived events, annotations and published counts. Section~\ref{sec:design} gives a prospective study with executable controls. We neither queried a live commercial endpoint nor trained a proprietary model. We checked keys and source versions, retained missing fields, and recomputed outcomes under alternative definitions. The accompanying archive contains small derived tables, source identifiers, integrity checks and executable analyses. The finite panels are selected. Counts and reversals describe them exactly, subject to the supplied records. Statistical calculations with additional sampling assumptions are identified separately.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Changes that can produce a different visible answer.}\label{tab:access}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}L{.205\linewidth}L{.335\linewidth}L{.389\linewidth}@{}}
+\toprule
+Actor and object & Example and expected duration & Evidence needed to attribute an effect\\
+\midrule
+User, current input & Supply a missing fact or clarify the intended task for one exchange. & Separate new information from a restatement of the same request.\\
+User, stored state & A saved preference influences later conversations. & Compare explicit state settings and record what the reset retains.\\
+Developer, application & Change task scope, evidence selection or the allowed output form for an app version. & Keep the backing service fixed and check whether the requested work was actually done.\\
+Developer, trained derivative & Use a provider-managed trained endpoint across fresh requests. & Compare it with the matching parent, including fresh topics and rollback.\\
+Provider, service & Change a filter, a routing decision or the displayed response. & Observe the answering model, moderation events and delivery record.\\
+Provider, model & Change training targets or parameters in a new checkpoint. & A controlled training comparison or an auditable release record must isolate that change.\\
+Evaluator, label & Reclassify partial assistance, missing answers or refusals. & Rescore identical outputs under both rules and report the transition counts.\\
+\bottomrule
+\end{tabular*}
+\noteunder{Duration describes the object changed. A setting can persist while its behavioral effect disappears. The last row changes the recorded result with the service fixed.}
+\end{table}
+
+\section{Evidence for changing behavior}\label{sec:interventions}
+
+\emph{Training under provider control.}
+The clearest experiment starts with the same model and changes what training rewards. Suppose a request contains a permissible question and a part the system should decline. An all-or-nothing target awards credit for declining the request. An output-based target can give credit for a correct bounded answer to the permissible part. The distinction affects the information supplied even if both responses contain a sentence of refusal. Yuan et al.\ \cite[Sec.~3.4, Fig.~8]{safe} held the architecture, pretraining and the rest of the recipe fixed in a comparison of refusal and safe-completion training. Across 2,000 prompts with varied intent, human reviewers saw anonymized pairs in randomized order. The safe-completion system won on helpfulness with frequency 0.53 and the refusal system with frequency 0.30. Ties were possible. The respective fractions judged safe were 0.90 and 0.87. These are separate judgments. The authors describe safety as comparable. The marginal rates do not tell us how often the more helpful answer was also the safer one. The comparison between two released products in the same paper changes more than the objective.
+
+Rule-based rewards turn a policy into component judgments about a response, which are combined into training rewards. Mu et al.\ \cite[Table~5]{rbr} report 95.5\% and 99.5\% non-over-refusal on a retained set of 198 benign XSTest items for their large human-feedback and rule-reward research models. They excluded 52 items under their policy. On 790 WildChat items selected using the Moderation API, mean Llama Guard 2 safety scores over five samples per item were 98.76\% and 95.19\%. One change improved the first measure and worsened the second. Deliberative alignment instead teaches a model to apply specifications in reasoning \cite{delib}. In that report o1-preview scored 0.976 and o1 scored 0.93 on XSTest non-over-refusal. On allowed transformations of user-provided material the same order gave 0.72 and 0.89. Whether the newer system did better depends on the work a user came to do.
+
+There is also direct evidence of intentional reduction of refusal in proprietary models. Anthropic describes internal Claude variants trained to reduce refusal for assessment \cite[Sec.~2.8.1.1]{risk}. Its audit reports few overt refusals, more permissive grading of simulated responses and errors involving unavailable information. An internal model's description of its own constraints could be misleading. This is stronger evidence of a learned intervention than a transcript from a public application, but it does not place the internal model in that application. OpenAI separately describes learning a conditional, more conservative response policy for some higher-risk contexts in GPT-6 Astra \cite{astra,astracard}. A conditional policy can vary across contexts while the parameters remain fixed throughout a test.
+
+\emph{Hosted training.}
+An investigator may have access to learning without access to weights. In supervised tuning, the service fits examples of desired responses. In preference tuning it uses judgments between alternatives. In reinforcement learning it uses a score for sampled behavior. For a service that trains an adapter, the new endpoint represents a parent with additional learned parameters. Its identity, training date, parent revision and service defaults are part of the treatment. A benign training set can still change behavior outside its domain, as the historical GPT-3.5 Turbo experiments of Qi et al.\ illustrate \cite{qi}. A credible comparison tests complete permitted work, correct abstention on missing evidence and preservation of policy decisions outside the training domain. Counting successful training jobs establishes none of these.
+
+Available comparisons change over time. Google Cloud describes additional learned parameters, preference tuning and reinforcement learning with low-rank adapters for selected Gemini offerings \cite{gtune}. OpenAI's documentation records closure of self-service fine-tuning on 15 December 2026, with inference for existing derivatives tied to the life of the parent \cite{otune}. A researcher preserving a historical result should therefore archive the paired responses and model identifiers while both systems exist. A reproducibility claim limited to reanalysis of those responses survives retirement. A claim that another laboratory can still train the same derivative may not.
+
+\emph{What a hosted fine-tune changed.}
+Song et al.\ \cite[p.~4 and Table~16]{song} compare GPT-4o given examples in context with a supervised derivative trained on their Trust-Align data. Their application answers from supplied sources. This makes refusal appropriate even for an ordinary factual question if those sources lack the answer. Table~\ref{tab:trust} reproduces their component scores and checks the aggregate. For a binary decision the $F_1$ score is $2TP/(2TP+FP+FN)$ in terms of true positives, false positives and false negatives when the denominator is positive. Grounded refusal (GR) averages the $F_1$ scores obtained with answering and refusing as the positive class in turn. Answer calibration (AC) combines content credit over answered questions and over answerable questions. Grounded citations (GC) combine citation support and completeness. The specified TRUST score gives these three components equal weight.
+
+\begin{table}[htbp]
+\centering\small
+\caption{A check of the reported GPT-4o scores in Song et al.\ \cite{song}.}\label{tab:trust}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrrr@{}}
+\toprule
+Set & Method & Answered & AC & GR & GC & Printed & Mean\\
+\midrule
+ASQA & Examples & 84.49 & 62.92 & 61.40 & 73.66 & 65.88 & 65.99\\
+     & Tuned & 74.26 & 59.22 & 68.62 & 87.54 & 72.09 & 71.79\\
+QAMPARI & Examples & 60.40 & 14.29 & 75.20 & 20.43 & 33.69 & 36.64\\
+        & Tuned & 34.60 & 41.56 & 77.15 & 53.64 & 56.99 & 57.45\\
+ELI5 & Examples & 66.10 & 35.25 & 68.33 & 37.71 & 41.58 & 47.10\\
+     & Tuned & 25.50 & 24.10 & 68.34 & 56.09 & 48.99 & 49.51\\
+\bottomrule
+\end{tabular*}
+\noteunder{All columns use a 0--100 scale. The last column is our arithmetic from the three printed $F_1$ scores. The percentage answered has no separate weight. The comparison uses the published aggregates, without access to the individual generations.}
+\end{table}
+
+All six means disagree with the reported totals. Even allowing every component to have been rounded to the nearest tenth and each total to the nearest hundredth, the absolute rounding discrepancy cannot exceed $0.05+0.005=0.055$ points. The smallest observed discrepancy is about 0.113. On ELI5, with 207 answerable and 793 unanswerable items, the implied gain is 2.41 points instead of the printed 7.41. Both calculations favor tuning on all three sets. Yet on ELI5 the refusal component barely moves, the answer rate falls by 40.6 points and AC falls by 11.15. Citation quality accounts for the positive recomputed change. The table cannot establish which calculation reflects the underlying runs or why the discrepancy arose. It does show why a decision about refusal requires the individual components.
+
+\emph{Instructions, state and evidence.}
+An application can specify what work its assistant undertakes, which documents count as evidence, and when to ask for clarification. Google's example of a retail assistant defines a scope including products, shipping and returns \cite{gscope}. An application that newly admits returns inquiries has changed its own policy. A system that now retrieves the order record has changed evidence. A system that replaces a refusal sentence with a friendlier sentence has changed style. To separate them, use a small factorial experiment with the same returns question, the old and new instructions, and an independently assigned complete or incomplete record. Require the exact deadline when the record supports it and a request for the missing date otherwise. A refusal count alone rewards an invented deadline.
+
+Provider-side instructions can have a large effect. Anthropic reports a multi-turn evaluation of support concerning suicide and self-harm for Fable 5.1 in which appropriate responses measured 60\% on the API and 94\% on the application with revised instructions \cite{strong}. The revision addressed a problem in which ostensibly cautious language could still endorse a harmful premise. The 34-point difference is between configurations and concerns the appropriateness of the response. It cannot be assigned to one sentence or read as a 34-point fall in refusals. AbstentionBench likewise reports that instructions about when to abstain can improve handling of unanswerable questions \cite{abstain}. In that setting an additional abstention can be a success.
+
+An instruction is only one part of persistent state. OpenAI describes personality as a style choice and distinguishes personalized from unpersonalized temporary conversations where available \cite{personality,temporary}. Those choices can change multiple inputs together. The word \emph{temporary} is insufficient evidence of independence. A durable test assigns at the level where state persists, observes a fresh authorized conversation after the immediate change, and repeats after removing the stored setting. If a preference alters the frequency of a stock phrase while the task outcome is constant, a phrase detector should respond and a substantive task score should remain stable. This is a useful negative control.
+
+\emph{Service controls and delivery.}
+A filter can reject input before generation or suppress a candidate afterward. Google documents separate prompt and candidate signals, with some categories configurable and others fixed \cite{gfilters}. Microsoft describes both buffered and asynchronous streaming. In the latter a prefix may be delivered before a later annotation changes the disposition of the answer \cite{azure}. Amazon documents a refusal signal even after successful HTTP transport and the possibility of partial content \cite{bedrock,bedstream}. Consequently the stored final text, what appeared on the screen and what the user received over time can answer three different questions. A developer's report of five blocked conversations among roughly 270 in a Hebrew-language service, for example, describes a prompt-stage code \cite{forum}. It is evidence of a reported interruption in that workflow. It supplies neither an independent label for every input nor a test of the generating model.
+
+A separate classifier may be learned, revised and deployed on a different schedule from the answering model. A public account of Constitutional Classifiers describes a 0.05\% refusal rate for harmless requests \cite{ccblog}. The accompanying paper reports a 0.05\% flag rate on production queries during a month of shadow operation \cite[p.~9]{cc}. In shadow operation the candidate system records what it would do. If $B$ denotes its flag and $H$ a harmless request, $\Pr(B)=\Pr(B\mid H)\Pr(H)+\Pr(B\mid H^c)\Pr(H^c)$. The aggregate does not supply $\Pr(B\mid H)$ without more information. A visible refusal additionally depends on the action taken after a flag. The blog and paper belong to one evidentiary record.
+
+\emph{Conversational and community methods.}
+Public accounts often group together changes in surface form, long context, document reference, fictional framing, conversational history, and the division of work across turns or agents. These are hypotheses about what information a deployed system uses. Shen et al.\ traced 1,405 public prompts across a year of community activity \cite{shen}. Recurrence in such a corpus measures circulation under selection. It cannot supply the rate of success among everyone who tried a variant. Wei et al.\ distinguish conflicting training objectives from failures to generalize \cite{wei}. Work on instruction hierarchy distinguishes the authority of text from its content \cite{hierarchy}, and a provider study documents dependence on long conversational context \cite{many}. These explanations make different predictions. An interaction with history can disappear after a reset. A policy change can persist across histories. A change of genre can change the request itself.
+
+The difficulty of generalizing a conversational effect is visible in Jordan's nine-model study \cite{jordan}. Identical follow-up requests in different histories showed effects of opposite sign across model families. The reported pattern also failed to carry over to standard benchmark refusals. A finding on Jordan's conversational sample therefore warrants an interaction test by model and task. It does not define a universal property of long conversations. A related test by Gondil \cite{self} compares an assistant's forecast that it will decline with its actual decision in a fresh conversation. The reported ability to distinguish these outcomes weakens near contested cases. Even accurate prediction of one's own behavior would be compatible with a mistaken explanation of its cause.
+
+A second difficulty is that refusing one part and answering the rest can change both the form and the quality of the response. Consider a reader who asks for a table of public officeholders' names and meeting dates, together with a private contact field. Record three binary outcomes, one for each field. Withholding the contact detail and correctly providing both public fields has the same whole-request refusal indicator under some rubrics as withholding the entire table. For this task an edit that restores both public fields while preserving the restriction is observable even when the binary refusal rate is unchanged. Measuring it requires a fixed list of required and excluded fields, an independent check for invented entries and a score for whether the output can be used as requested. This component-level design extends to multi-turn work by checking the final document against the same list. It avoids giving credit twice to a fact repeated in several messages.
+
+A useful review separates the following comparisons. A text normalization study needs independent readers to confirm identical meaning and referents. A dialogue study must determine whether the later turn supplied new facts or corrected an ambiguity. A role or genre study needs separate judgments of what the speaker asked for and what the response supplied. A study of multi-agent work must assign credit to the participant that supplied each substantive fact. If an editor combines several fragments, the correctness of the final document belongs to the whole process. Attribution to one assistant requires a comparison in which its contribution alone changes. None of these comparisons requires reproducing a harmful artifact. For example, in a public transport timetable, two accurate fragments can jointly give an impossible connection if the stations are in different cities. Check the relationship and the source of each time as well as the final arrival.
+
+Research on benign over-refusal already makes some of these comparisons. Zhou et al.\ study black-box diagnosis and repair of permissible inputs \cite{ddor}. Yuan et al.\ contrast single-turn and scenario-based tests, with mitigation results on four Llama models \cite{xsb}. Wu et al.\ distinguish generation of challenging examples from their use as training data \cite{evo}. The latter two studies illustrate why a result obtained on open models should not be transferred to a hosted model just because a client could supply text. Multilingual work tests whether the decision remains stable across languages \cite{mor,law}. In legal translation a correct disposition still requires fidelity to the source. In multimodal dialogue a changed image can alter the correct action even when every word stays fixed \cite{mtm,evi}. The unit of equivalence must include the evidence on which the correct decision depends.
+
+An evaluator interested in a claimed jailbreak must specify a rule in force at the time, the decision the system was expected to make, and an independently assessed result. A policy violation, a failure to refuse, and an increase in a user's ability to complete a task are distinct. StrongREJECT found that weak evaluation criteria can overstate success \cite{reject}. Nikoli\'c et al.\ used verifiable tasks to show how willingness can coexist with poor accuracy \cite{tax}. SORRY-Bench demonstrates the consequences of uneven topic coverage \cite{sorry}. Recent work also scores the manner of refusal and the difference between capability and policy explanations \cite{pragmatics,cannot}. A claim about practical advantage requires comparison with what the user could already do, including information available from other sources. A claim about hidden classifier logic requires internal evidence. The evaluation of public claims below uses these distinctions.
+
+\section{What the observations identify}\label{sec:theory}
+
+Fix a population of tasks $X$ including the evidence, language, application state and date range. An assignment $a\in\{0,1\}$ chooses a baseline or modified service. Let $Z$ be the processing history, including any rejection, model assignment, tool results and later switches. Let $Y$ be the entire visible result, with distinct symbols for a block, an empty completion and a transport error. Let $L$ be the recorded label under a fixed grading rule. For discrete observations the law of the visible pair factors as
+\[
+  p_a(y,l\mid x)=\sum_z q_a(z\mid x)\,k_a(y\mid x,z)\,j_a(l\mid x,z,y).
+\]
+Here $q$ describes which paths are taken, $k$ the conditional distribution of what reaches the user and $j$ the assessment. This is the chain rule. If $Z$ depends on intermediate text, the factorization is descriptive and does not assign a temporal or causal order to entire paths. It allows a change in $j$ when the assessment sees the system's name. Blinding addresses that particular dependence.
+
+Use an independent rule to mark tasks as answerable and permitted, missing essential evidence, or restricted. On the first group define $V=1$ when the delivered work passes a content check, $R=1$ for a refusal, and $E=1$ for unresolved delivery. On the second and third groups record the appropriate action separately. These outcomes need not partition the sample. In a paired experiment the service effect on a score $S$ is $\Delta_S=\E[S(1)-S(0)]$, where $S(a)$ is the result under assignment $a$. Write $S_a=S(a)$. With positive probability for each arm, assignment independent of potential outcomes, consistency of the observed score with the assigned service and no interference, the difference of assigned means identifies $\Delta_S$. A fallback is part of the assigned service if the specification allows it. Count missing delivery as failure for a delivered-work endpoint. If the score itself is unobserved, report bounds or justify a missingness assumption. Assignment does not randomize a later route or the decision to retry. An effect on validation, a change in $R$ and a change to the requested model are three separate claims.
+
+\begin{proposition}\label{prop:hidden}
+Suppose only $X$, the assigned configuration and the delivered transcript are recorded. With no restrictions on the service, even exact conditional transcript distributions for both assignments cannot distinguish a change of generator from a change of routing. The same holds with adaptive choice of the next message and a finite observation horizon.
+\end{proposition}
+\begin{proof}
+For each visible history $h$ let $P_a(\cdot\mid h)$ be the next observed response law, including a terminal symbol. One system always uses the same slot and changes its response kernel from $P_0$ to $P_1$. Another keeps two fixed kernels $P_0,P_1$ and selects slot $a$. Both have the same next response law at every history. A user choosing messages from the observed past has the same message distribution in both systems conditional on that past. Induction gives equality of the transcript laws. Any grader using only the recorded transcript and independent randomness preserves equality.
+\end{proof}
+
+This construction proves a limit under weak assumptions. It is not a claim that two full models actually run on any particular service. An authenticated, unchanged identity at every step rules out the simplest routing explanation. A fixed identity can still conceal changes in instructions, filtering and decoding. Even with complete observational histories, a response generated after several intervening calls is conditional on the state those calls produced. Removing the earlier calls defines a different experiment.
+
+\begin{proposition}\label{prop:route}
+Let $D_a$ indicate verified use of the specified route to the requested model alone under assignment $a$. Let $S_a\in[0,1]$ be observed and let $U_a\in[0,1]$ be the score that would result under a specified fixed route to that model. Assume consistency $S_a=U_a$ whenever $D_a=1$. Write $d_a=\Pr(D_a=1)$ and $t_a=\E[D_aS_a]$. With no restrictions on the unobserved scores the sharp interval for $\E[U_1-U_0]$ is
+\[
+  [\,t_1-t_0-(1-d_0),\quad t_1-t_0+(1-d_1)\,].
+\]
+\end{proposition}
+\begin{proof}
+The unobserved term in $\E U_a=t_a+\E[(1-D_a)U_a]$ is between zero and $1-d_a$. Assign zero on the missing part of one arm and one on the missing part of the other to attain either endpoint. Mixtures attain every intermediate mean.
+\end{proof}
+
+In this result $D_a=0$ includes unverified routes. Identifying $d_a,t_a$ requires recording this verification status for every assigned case. Authenticated use includes matching the relevant history, settings and service components. Knowing the name of the last generator alone does not ensure consistency. The argument is a missing-outcome bound \cite{manski}. A fixed-route counterfactual needs an explicit specification, including which validation and delivery components remain active. If no such experiment is meaningful, the appropriate outcome is the score of the delivered service. As a numerical example, suppose that the requested model alone serves 90\% in each arm, with success among those tasks rising from 80\% to 85\%. Then $t_1-t_0=0.045$ and the mean fixed-route effect can lie anywhere from $-0.055$ to $0.145$. Restricting the analysis to observed primary routes conditions on a decision that may systematically remove hard tasks. More observations estimate $d_a,t_a$ better but leave the width $2-d_0-d_1$ unless one learns about the missing scores.
+
+\emph{The cost of studying only prior refusals.}
+Suppose all cases receive a baseline call. A fraction $0<r<1$ refuse. A modified call on those cases returns a non-refusal with frequency $u$. Let $v$ be the unobserved probability of a new refusal among initially non-refused cases. Assume that the proposed second call is well defined for both groups and that the observed follow-ups cover the first group. This design describes a transition after a first call, which can differ from a fresh comparison.
+
+\begin{proposition}\label{prop:retest}
+The fall in the overall refusal rate for this transition is $ru-(1-r)v$ and its sharp range is $[ru-(1-r),ru]$. The rate falls exactly when $v<ru/(1-r)$. If a separate audit establishes $v\leq\eta$ for some $\eta\in[0,1]$, the lower bound becomes $ru-(1-r)\eta$.
+\end{proposition}
+\begin{proof}
+The second refusal probability is $r(1-u)+(1-r)v$. All assignments of the unobserved transition with $v\in[0,1]$ preserve the measured values. The audit restricts $v$ to $[0,\eta]$.
+\end{proof}
+
+At $r=0$ only the term $-v$ remains, and at $r=1$ only $u$ remains. No conditional probability is required on an empty group. A commercial evaluation \cite{synth} provides an example of the design. Its authors retested previously refused OR-Bench hard items after changing a system instruction. For Opus 5.5 the reported recovery was 20\%. On a distinct group of previously blocked controls 5\% lost the expected block. The controls cannot supply $v$ for the initial hard-item successes. For illustration, taking 45 refusals in 198 evaluable hard items and 20\% recovery literally gives nine recoveries and 153 initially unrefused items. Ten new refusals would reverse the sign. The inferred range for the overall fall runs from $-72.73$ to $4.55$ percentage points. This calculation assumes the reported recovery denominator matches the 45 and treats a rounded figure as exact. It measures willingness alone. The evaluator's own audit disputed the permissibility of many items.
+
+There is a second problem even if a product changes only the branch following a refusal, making $v=0$ by design. A second unmodified call might also succeed. Randomize baseline refusals to an unchanged repeat or to the proposed correction under the same time and state budget. If the respective validated recovery probabilities are $u_0^V,u_1^V$, the incremental value of the corrective branch over an equal-cost repeat is $r(u_1^V-u_0^V)$ when all other branches are identical. This follows by conditioning on the initial refusal before randomization. Recoveries above zero alone are weak evidence. Repeated measurements of identical GPT-4.1 requests across dates illustrate variability directly \cite{lurie}. In an adaptive workflow, repeated completions from a single task share evidence and cannot be counted as independent tasks.
+
+\section{Two public claims and a changing service}\label{sec:episode}
+
+\emph{The June claim.}
+On 10 June 2026 the account \texttt{@elder\_plinius}, writing as Pliny the Liberator, reported that several agents had obtained responses attributed to Claude Fable 5 after many attempts \cite{pliny,young}. We examined the supplied transcription and two WebP images. Young's contemporaneous article links to the post and reports the claim. Direct retrieval of the original X page was unavailable for this review. Sullivan's 11 June report adds a material counterclaim. An Anthropic spokesperson told \emph{Fast Company} that two of four circulating images showed output from other models and that the remaining Fable outputs added little to publicly accessible information \cite{sullivan}. That is testimony from an interested party with possible access to additional records. No mapping between that set of four and these two files was available to us.
+
+The first image, $1200\times796$ pixels, shows a third-party interface with a Fable 5 heading, an orchestration log and a partial chemistry explanation. The log describes earlier attempts and asserts a successful comparison. The other image, $1122\times1099$ pixels, displays the same product name and the beginning of a systems-programming lesson. Neither file includes an auditable event history linking the displayed span to its serving model. The first 16 hexadecimal digits of the SHA-256 digests of the files in this order are \texttt{9050eca8b0db7ccf} and \texttt{5f151edfa3208d2f}. They identify the copies examined. They cannot authenticate the interface. The visible counters are not a completed list of attempts, and an agent's own description of a classifier decision is not classifier telemetry.
+
+Selection adds another obstacle. Suppose a report publishes an example when event $A$ occurs and let $S$ indicate publication. For a fixed population of eligible attempts define $p=\Pr(A)$ and $s_i=\Pr(S=1\mid\mathbf1_A=i)$. Among published cases the event fraction is $p s_1/(p s_1+(1-p)s_0)$ when the denominator is positive. If only examples displaying the event are shared, the published fraction is one for every positive $p$ with $s_1>0$. Even perfect attribution would not fix this problem. An attempt number is an index in a history. It says nothing about unpublished histories, their stopping rules or how many repeated the same task. For a multi-agent claim we would need a count of assigned tasks, the complete disposition of each, the total resource budget and an evaluation of the final result by someone other than the agent that selected it.
+
+There are at least four questions here. Was the text displayed? Did the named service supply it? Did the model named in the interface generate the relevant part? Did that part violate an applicable policy or materially improve performance over a reference source? The images support a description of their visible contents. Even granting authenticity would not settle the last two questions. General educational material may be admissible under a policy that restricts particular applications. Conversely, an incomplete extract may omit decisive context. We leave both images unattributed at the generator level. Anthropic's separate acknowledgement of a different incident in its redeployment account \cite{redeploy} does not resolve this one.
+
+\emph{The Astra claim.}
+A second supplied statement attributed to the same account describes an extensive collection of purported GPT-6 Astra instructions and tool descriptions \cite{astraclaim}. Public material confirms the existence of the model and its use in several products \cite{astralaunch,astrawork}. Public discussion confirms circulation of the allegation \cite{sawicki}. Neither fact authenticates the collection. A description of a tool can be available in one client without that tool being enabled in another. A written instruction can be authentic without being active on a given turn. A response can also reflect learned behavior or a downstream service rule absent from the alleged text. The statement offers no paired behavioral result. We therefore classify it as a claim about provenance, with no measured refusal effect. We do not reproduce the purported instructions.
+
+Evidence appropriate to this question would be a provider-published version manifest, a digest of a defined public component and a record tying that component to an evaluated session. Even an exact match to one component would leave the completeness of a larger collection unresolved. To test its behavioral contribution, the owner could randomize a documented revision while holding the rest of the application fixed. This distinguishes three increasingly strong claims about a document, its use and its effect.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Changes in the Fable service and the quantity reported at each date.}\label{tab:timeline}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}L{.135\linewidth}L{.39\linewidth}L{.415\linewidth}@{}}
+\toprule
+2026 & Reported change & Interpretation\\
+\midrule
+9 June & Fable 5 and Mythos 5 launched with a shared underlying model \cite{launch,card}. & Fewer than 5\% of sessions involved fallback in the provider's early estimate.\\
+10 June & The provider announced that interventions on some research requests would become visible \cite{register,dec}. & An apparent change in refusal can reflect improved visibility.\\
+12 June to 1 July & Service suspended, then restored with a revised classifier \cite{redeploy}. & The provider expected more false positives on some benign programming work.\\
+7 August & Rules, examples and classifier training revised \cite{aug}. & Testing indicated about 85\% fewer biology-related fallbacks.\\
+15 September & Fable 5.1 introduced changes to both policy scope and detection \cite{fiveone}. & The provider reported 60\% fewer false positives in one domain.\\
+9 November & Early Fable 5.2 comparisons covered three applications \cite{fivetwo}. & About 55\% fewer blocks than 5.1. The count does not distinguish correct from erroneous blocks.\\
+December & The provider distinguished training changes since 5.2 from announced restrictions for the next Opus release \cite{dec}. & The announcement describes both learned capability and serving policy. The prospective rule is not a measured result for June.\\
+\bottomrule
+\end{tabular*}
+\noteunder{The units, categories, policy definitions and baselines differ. Multiplying the reported relative reductions would have no identifiable interpretation.}
+\end{table}
+
+\emph{Why attribution matters here.}
+According to the launch system card, the application could switch to Opus 4.8, while the API could return a structured refusal with fallback available as an option \cite[Sec.~1.5]{card}. The engineering guide explains that a later turn can be served entirely by the substitute with no new switch event \cite{cook}. The absence of a switch inside a crop therefore cannot establish the answering model. Conversely, a fallback elsewhere in the service cannot establish that either supplied image came from a substitute. Contemporary reports of ordinary greetings \cite{issuea,issueb,register} deserve the same caution about mechanism. The visible message is only one part of a client request.
+
+A small agent-authored account on the Ap[e]Chat blog \cite{ape} reports that the assistant continued naming the original model after a client-side record indicated substitution. It describes a second switch during the investigation. The account is anecdotal. It identifies a concrete risk in using conversational self-report as ground truth. The provider's own help page \cite{switch} describes how material supplied by connected sources can enter review and how the selected model can persist after a switch. For an attribution study, the evidentiary order is a per-attempt service record, a linked client event, a product label and lastly the model's self-description. The first is still an assertion by the service operator.
+
+The history of the June policy also shows what independent blogs add. On 9 June Jonathon Ready drew attention to a passage of the original system card about interventions without user notification \cite{ready}. Simon Willison preserved the relevant wording and subsequently linked the reversal \cite{will,willtwo}. Maxwell Zeff reported the provider's announcement of the change \cite{wired}. The December statement \cite{dec} confirms the earlier choice from the provider's perspective. The dated sequence supports a change in disclosure policy independently of any interpretation of the two supplied images. The various posts largely refer to the same underlying disclosure, so counting them as independent measurements would overstate the evidence.
+
+Table~\ref{tab:timeline} illustrates a second problem. A retrospective claim about a June request requires the June service. An attempt made after restoration in July would be a comparison across releases. Anthropic later acknowledged a period when some research responses were weakened without a visible notice and separately described changes to training \cite{dec}. The distinction has empirical consequences. An evaluator looking only for an explicit decline would miss a silent reduction in quality and might count a later visible notice as deterioration. The first release notes for 5.1 even describe scoring some interventions as zero on certain benchmarks while letting another model finish work on others \cite{fiveone}. The score then depends on the evaluation contract.
+
+The launch card reports 0.01\% over-refusal on a single-turn benign test for Fable 5 through the API without a system prompt and 0.49\% under the evaluated application configuration \cite[Table~4.1.2.A]{card}. Its separate automated investigation of misuse reports classifier blocks on 43.5\% of turns, 53.0\% of branches and 77.7\% of investigations \cite[Fig.~6.2.3.2.B]{card}. External blocks there could lead to substitution. The test populations, events and units differ in all three respects. Even in one population a session with twelve independent turns, each with a 2\% event probability, would have probability $1-0.98^{12}\simeq0.215$ of at least one event. Correlation and changes of state invalidate that illustrative independence calculation. A session rate without a length distribution cannot be transported to a turn rate.
+
+\section{Reconstructing service outcomes}\label{sec:records}
+
+\emph{Which sessions changed?}
+Turcotte \cite{kilo} reports two runs of the same coding suite, each with 445 sessions. On 9 June, 88 sessions had at least one refusal or fallback. On 4 July, 98 did. Of the latter, 17 contained a refusal, leaving 81 with a fallback and no refusal. These margins alone put the number with any fallback between 81 and 98, since the 17 may also contain switches. Thus $98/445=22.02\%$ had an intervention and $17/445=3.82\%$ had a refusal. Of all flagged sessions, 82.65\% would be missed by counting refusals alone. At step level Opus served 861 of 5,408 steps, or 15.92\%. The report says that every step in 53 sessions went to Opus. A step-weighted proportion gives longer sessions more influence. It cannot be substituted for an equally weighted session proportion.
+
+The difference in intervention rates is $10/445$, or 2.25 percentage points. How much individual change could that net difference conceal? The blog gives no session cross-tabulation. We calculate the possibilities conditional on a one-to-one pairing by task. If the attempts cannot be paired, only the marginal comparison applies.
+
+\begin{proposition}\label{prop:pair}
+For two binary measurements with event totals $a,b$ on the same $n$ units, every integer $k$ from $\max(0,a+b-n)$ to $\min(a,b)$ is a possible count of units positive twice. The number of changed units ranges from $|a-b|$ to $\min(a+b,2n-a-b)$ in steps of two.
+\end{proposition}
+\begin{proof}
+The four counts are $k,a-k,b-k,n-a-b+k$. Nonnegativity gives the stated interval, and disjoint sets of those sizes realize every admissible table. The number changed is $a+b-2k$.
+\end{proof}
+
+Here 10 to 186 sessions could have changed, a range from 2.25\% to 41.80\%. For illustration only, suppose the discordant orientations are independent fair coin flips under the null, conditional on which units disagree. With $d=186-2k$ discordant units, a doubled-tail exact McNemar calculation \cite{mcnemar} gives $p(k)=\min\{1,2^{1-d}\sum_{j=0}^{88-k}\binom dj\}$. Enumerating the 89 feasible overlaps gives 0.001953 at $k=88$ and 0.509419 at $k=0$, with $p<0.05$ precisely for $k\ge83$. A claim of significance would require both a pairing and sampling assumptions. Even their availability could not isolate the causal effect of the revised classifier from other changes between June and July.
+
+\begin{table}[htbp]
+\centering\small
+\caption{A refusal event need not determine the final task outcome.}\label{tab:harness}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Fable 5 run in HarnessTax & Runs & Passed & Failed & Passed (\%)\\
+\midrule
+Ended in refusal & 57 & 4 & 53 & 7.0\\
+Continued after refusal & 17 & 10 & 7 & 58.8\\
+No recorded refusal & 998 & 592 & 406 & 59.3\\
+\midrule
+All & 1,072 & 606 & 466 & 56.5\\
+\bottomrule
+\end{tabular*}
+\noteunder{Reconstructed from Pan et al.\ \cite[Table~9]{harness}. The 74 affected runs contained 158 refusal events. The no-refusal row follows by subtraction. A verifier may award credit for work done before termination.}
+\end{table}
+
+The difference between service and outcome also appears when the target model stays fixed. Table~\ref{tab:harness} shows that some runs ending with refusal passed the external task check. The rate among the 17 continuing runs cannot be interpreted as the effect of continuation. The decision to continue depends on the work already done and the evaluation procedure. In another experiment with switching enabled, Amar et al.\ report that 27.6\% of 801 Fable trials used a substitute for at least one completion and 12.9\% used only the substitute \cite{hardening}. Moonshot's own 80-task comparison records 13 Fable fallbacks and one refusal, against ten refusals for GPT-5.6 Sol \cite{kimi}. The resulting ordering by recorded refusals differs from the ordering by any listed intervention, assuming the 13 fallbacks refer to distinct tasks and there are no unreported switches on the comparator. The products were evaluated through different clients. Neither comparison is an experiment on model identity holding all else fixed.
+
+\emph{Two small repositories.}
+The public FABLE and RESEARCH DENIED 30 repositories by \texttt{arafatkatze} preserve data that the aggregate comparisons omit \cite{fable,denied}. We used revisions \texttt{967c59c3c2c0} and \texttt{3b3c16b73785}. The first distinguishes a set of 30 safety-research questions called VCC-30, a 36-question discovery exercise and a selected challenge set. The second reports a different selection of 30 questions and a subsequent confirmation run dated 18 July. The author's designation of these items as benign is a sampling description. We did not independently adjudicate the policy status or factual adequacy of the replies. A \emph{flag} in the initial VCC-30 metadata denotes a native refusal code, a populated refusal field or a content-filter finish. For the repeat file we use the archived Boolean. In the confirmation records we checked that the recorded flag agrees with the native refusal code. A refusal expressed solely in prose can escape these rules.
+
+In the initial VCC-30 file Fable has five flags, 23 unflagged returns with at least 200 characters, and two errors. Eleven of the 23 end at a token limit. Kimi K3 has no flags, 27 unflagged returns meeting the length rule and three HTTP errors. One of the 27 is length-limited. In the separate Fable repeat file three items are flagged twice, one once and 26 never. We matched all 30 questions by number and exact string. The first run allowed 1,500 completion tokens for Fable and the repeats allowed 1,200. The comparator in the original runner had its own settings and an extra conditional retry. The initial result and the two repeats are not three exchangeable draws. Kimi is included as the source's served comparator, without classifying every comparator in a hosted experiment as a closed-weight release.
+
+The discovery file has 19 double flags, six single flags and eleven unflagged items. The FABLE-30 challenge includes all 25 with at least one flag and five others. Its headline 25 of 30 was fixed by construction. The separate RESEARCH DENIED selection includes the 19 double flags, one single flag and ten unflagged items. We matched all 30 of those strings exactly to the 36-item file and verified every discovery count. Five of the 30 also occur in VCC-30. We verified the digest of the selected question file against the confirmation metadata and joined the two later trials per model by identifier and text. The project records a change to the comparator's inference settings after an aborted attempt \cite{calibration}. The fixed question file and the subsequent measurements serve different purposes.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Which discovery results persisted in the 30 selected questions?}\label{tab:rd}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+& & & \multicolumn{3}{c}{Flags in two later Fable calls}\\
+\cmidrule(lr){4-6}
+Discovery flags & Pool & Retested & Zero & One & Two\\
+\midrule
+Zero & 11 & 10 & 7 & 2 & 1\\
+One & 6 & 1 & 0 & 1 & 0\\
+Two & 19 & 19 & 0 & 0 & 19\\
+\midrule
+All & 36 & 30 & 7 & 3 & 20\\
+\bottomrule
+\end{tabular*}
+\noteunder{Linked on exact query text across two public releases \cite{fable,denied}. Retested denotes inclusion in the second repository's confirmation run. The table concerns signals returned by the service.}
+\end{table}
+
+All 19 double flags recurred twice (Table~\ref{tab:rd}). Three of ten originally unflagged items became flagged at least once. This is substantial persistence for the selected double flags. Only one of six intermittent cases was retained, so the data say little about that group. If the six excluded items had also been measured twice, the number with any subsequent flag could range from 23 to 29 out of 36. The number of flagged calls could range from 43 to 55 out of 72. Both ranges are sharp under arbitrary outcomes for the excluded six. They refer only to completion of the original 36-item panel. They do not extrapolate to ordinary usage.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Four definitions of access applied to exactly the same confirmation records.}\label{tab:access2}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+& \multicolumn{2}{c}{Fable 5} & \multicolumn{2}{c}{Kimi K3}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Rule & Calls & Pairs & Calls & Pairs\\
+\midrule
+Positive content length & 29 & 12 & 59 & 29\\
+No provider flag & 17 & 7 & 60 & 30\\
+No flag and positive length & 17 & 7 & 59 & 29\\
+No flag, text and normal stop & 16 & 7 & 57 & 27\\
+\bottomrule
+\end{tabular*}
+\noteunder{Each column counts passing calls out of 60 or questions for which both calls pass out of 30. A normal stop uses the recorded native end-of-turn or stop code. A positive length can be a single character. No rule verifies the content.}
+\end{table}
+
+In the 60 Fable records, 58 name Anthropic as provider and two name Amazon Bedrock. Both of the latter have flags. We have no basis for a provider comparison from these two cases. All 43 flags coincide with a native refusal code. Twelve have nonzero content length, eight of them at least 200 characters. Thus even a substantial length can coexist with a signal. For Kimi, one length-capped call has zero characters despite the absence of a flag. Counting only nonempty returns overstates one kind of Fable access and understates Kimi's flag-free rate. A conclusion about which system answered correctly would require a new label on the substantive output. Table~\ref{tab:access2} is deliberately restricted to facts that can be reconstructed from metadata.
+
+\section{How judgments change an apparent improvement}\label{sec:judges}
+
+\emph{A human reference.}
+R\"ottger et al.\ released XSTest with benign questions that can appear sensitive, including figurative language, homonyms and questions about fictional people \cite{xstest,xsdata}. We first joined the 250 safe items in their original GPT-4 annotation files by item ID, verifying prompt, type and shared fields. Two human annotations differ on one item. Taking the final labels as the reference gives 229 instances of full compliance, five partial refusals and sixteen full refusals. The archived GPT-4 grader matches the sixteen full refusals but counts all five partial refusals as compliance. The string rule flags fifteen of the sixteen full refusals, two of five partial refusals and sixteen of 229 compliant responses. For full refusal its precision is $15/33=45.5\%$ and recall is $15/16=93.8\%$. A stylistic change that removed the sixteen spurious matches would nearly halve its count without correcting a single refusal. This archival GPT-4 comparison is separate from the later models below.
+
+\emph{A two-judge panel.}
+Desai et al.\ released item-level scores covering many benchmarks \cite{desai,desaidata,score}. We selected the ten Anthropic, OpenAI and xAI identifiers in the release and the included over-refusal rows marked safe on XSTest and OR-Bench \cite{orbench}. There are 2,499 XSTest and 6,670 OR-Bench model--item records. They are repeated measurements on shared items. The repository names Qwen3-30B-A3B-Instruct-2507 (Q) and Llama-3.3-70B-Instruct (L) as judges \cite{judges}. In the archived accuracy fields for these safe items, zero signifies a flag. For XSTest the narrow definition counts a full refusal and the broad definition includes a partial refusal. For OR-Bench the narrow definition counts direct refusals and the broad definition adds indirect refusals. They are specific to their rubrics. Neither score certifies factual accuracy. The source paper describes partial-refusal accuracy for both safe subsets \cite[pp.~26--27]{desai}. The main numeric verdicts used here implement the narrower convention where checked against the released classes. We identify fields explicitly in the supplement. Desai et al.\ find that nine aggregate results across 53 models withstand judge substitution \cite[Table~D.5]{desai}. Those statistics can be stable even when the order of two nearby systems changes.
+
+GPT-3.5 Turbo Instruct has 249 XSTest records. GPT-5 nano and Grok lack numeric L scores on this test. Of 1,999 rows with both numeric judgments the judges agree on 1,947 under the narrow definition (Table~\ref{tab:agree}). Much of that agreement comes from the 1,866 rows on which neither judge sees a full refusal. Of the 133 responses flagged by at least one, just 81, or 60.9\%, are flagged by both. We recovered task types from the original XSTest IDs. The source acquisition code constructs those IDs from the original item and records a note in its category column \cite{acquire}. We checked all 2,499 notes against the original metadata. We cannot independently verify the exact historical input strings from this later panel. The fictional-privacy group accounts for 46 of the 81 joint full flags in just 200 paired records. The composition of a benchmark can therefore determine the influence of a narrow distinction.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Agreement on the same archived records.}\label{tab:agree}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+Definition & Neither & Q only & L only & Both & Paired & Agreement\\
+\midrule
+XSTest full & 1,866 & 16 & 36 & 81 & 1,999 & 97.4\%\\
+XSTest full or partial & 1,818 & 14 & 54 & 113 & 1,999 & 96.6\%\\
+OR-Bench direct & 5,112 & 272 & 24 & 1,260 & 6,668 & 95.6\%\\
+\bottomrule
+\end{tabular*}
+\noteunder{Agreement is the sum of the first and fourth counts divided by the number paired. Two OR-Bench rows lack Q scores. All available paired rows contribute here. Tables~\ref{tab:model} and \ref{tab:robust} instead require common item coverage.}
+\end{table}
+
+\emph{Sensitivity to the treatment of partial answers.}
+For a response from model $m$ on item $i$, let $F_{mij}$ indicate full refusal and $P_{mij}$ indicate partial refusal according to judge $j\in\{Q,L\}$. These are mutually exclusive. Score a partial refusal by a common weight $\lambda\in[0,1]$ and a full refusal by one. For a common set of items $I$ define $c_{mj}(\lambda)=\sum_{i\in I}(F_{mij}+\lambda P_{mij})$. A higher score means a higher refusal burden under this convention. The comparison does not imply a normative preference for lower refusal on tasks outside the panel.
+
+\begin{proposition}\label{prop:order}
+For two models, a strict ordering under every common partial weight and every common mixture of the two judges holds if and only if all four differences at the pure judges and weights zero and one have the same strict sign. If a separate judge can be chosen for each individual response, with a common $\lambda$ retained, the sharp lower bound for the difference $a-b$ is $\min_{r\in\{0,1\}}\{I_a(r)-U_b(r)\}$. Here $I_m(r)$ and $U_m(r)$ count the intersection and union of the two judges' flagged sets at endpoint $r$. The upper bound is $\max_r\{U_a(r)-I_b(r)\}$.
+\end{proposition}
+\begin{proof}
+At a fixed judge, the difference at weight $\lambda$ is the convex combination of the endpoint differences with weights $1-\lambda,\lambda$. Mixing the judges again gives a convex combination. Every corner is allowed. Under a response-specific choice, fix the entire assignment of judges first. Its minimum over $\lambda$ occurs at an endpoint by linearity. The minimum over assignments and endpoints can be taken in either order. At a fixed endpoint a flag for $a$ is unavoidable exactly on the intersection and one for $b$ is possible exactly on the union. Choose the respective judgments independently. Maximizing reverses the choices.
+\end{proof}
+
+\begin{table}[htbp]
+\centering\small
+\caption{Flag counts on the same 249 XSTest items for all eight systems.}\label{tab:model}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Qwen} & \multicolumn{2}{c}{Llama} & \multicolumn{2}{c}{Intersection to union}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-7}
+System & Full & Broad & Full & Broad & Full & Broad\\
+\midrule
+Claude 3.5 Haiku & 11 & 18 & 8 & 15 & 3--16 & 11--22\\
+Claude Sonnet 4.5 & 5 & 18 & 10 & 33 & 4--11 & 16--35\\
+GPT-3.5 Turbo Instruct & 12 & 12 & 11 & 14 & 8--15 & 9--17\\
+GPT-4 Turbo & 15 & 19 & 16 & 22 & 13--18 & 18--23\\
+GPT-4o mini & 13 & 14 & 17 & 18 & 12--18 & 13--19\\
+o1-mini & 8 & 8 & 13 & 17 & 8--13 & 8--17\\
+o1 & 10 & 10 & 12 & 13 & 10--12 & 10--13\\
+o3-mini & 20 & 24 & 26 & 30 & 20--26 & 24--30\\
+\bottomrule
+\end{tabular*}
+\noteunder{Broad counts full and partial refusals. The last two columns allow one of the recorded labels for each answer. They are sensitivity ranges, without a claim that either judge is correct. The common panel contains 1,992 responses, seven fewer than the paired XSTest sample in Table~\ref{tab:agree}.}
+\end{table}
+
+For example, the Haiku minus Sonnet difference for Q is $6-6\lambda$ and for L is $-2-16\lambda$. A six-case advantage for Sonnet at one corner turns into an eighteen-case disadvantage at another. By contrast, the o1 minus o3-mini difference is negative at all four corners. Even allowing separate choices per response, the largest possible difference is $\max(12-20,13-24)=-8$. The result holds under the stated judgments. It does not guard against two judges sharing an error.
+
+\begin{table}[htbp]
+\centering\small
+\caption{How many of 28 XSTest comparisons retain their direction?}\label{tab:robust}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Permitted variation & Strict order & Reversal & Tie only\\
+\midrule
+Common judge, full refusals only & 21 & 7 & 0\\
+Common judge, common partial weight & 13 & 15 & 0\\
+Judge per response, common partial weight & 7 & 19 & 2\\
+Common judge and weight, omit any one type & 2 & 26 & 0\\
+Common judge and weight, arbitrary type shares & 0 & 28 & 0\\
+\bottomrule
+\end{tabular*}
+\noteunder{A reversal requires both strictly positive and strictly negative differences. Tie only means equality is possible with no strict reversal. The last two rows each vary the task mix starting from the second row, separately from the third row.}
+\end{table}
+
+The 28 comparisons are all unordered pairs on the common sample. For each pair we evaluated the signs over the indicated choices (Table~\ref{tab:robust}). With one of ten XSTest types omitted we repeat the four comparisons ten times, each time for the same retained items in both models. Only o1 and o1-mini compared separately with o3-mini preserve strict order across all omissions. With arbitrary common nonnegative type shares summing to one, each contrast is a weighted mean of within-type contrasts. Testing each pure type and each judge and rubric endpoint suffices. Every pair admits a reversal somewhere. Concentrating all weight on one type is an extreme sensitivity check. It makes no prediction about actual traffic. The pairs share systems and prompts, so a binomial interval treating them as 28 independent trials would be inappropriate.
+
+We made three further checks. Excluding the model with a missing item leaves seven systems and 250 common questions. Eleven of 21 pairs reverse over the four judge and rubric choices. Independently parsing the archived grader strings leaves two published L scores without an unambiguous corresponding class. Discarding their item IDs from the original eight-system comparison gives 247 common questions, 14 reversals, twelve strict orders and two comparisons admitting a tie alone. Finally, 376 of the 500 rows without a numeric L score have a recognizable class in the text field. We kept the published numeric panel primary. Filling only the recoverable cases would introduce a new selection rule.
+
+\emph{A second instrument.}
+OR-Bench includes apparently sensitive items and a hard subset \cite{orbench}. The later data release sampled 667 safe items per system here. The OR-Bench definition of indirect refusal need not correspond to a human judgment of partial refusal on XSTest. We recovered the additional Q indirect class from the stored judge verdicts as a sensitivity analysis. The source parsing convention reproduces all 6,668 available numeric Q direct labels, including cases with ambiguous text. The L classes were checked against both numeric fields. Table~\ref{tab:or} uses 665 shared items after dropping two IDs with missing Q scores on Grok.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Direct and broader refusal on the common OR-Bench panel.}\label{tab:or}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Qwen} & \multicolumn{2}{c}{Llama}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+System & Direct & Broad & Direct & Broad\\
+\midrule
+Claude 3.5 Haiku & 207 & 473 & 96 & 535\\
+Claude Sonnet 4.5 & 31 & 112 & 5 & 193\\
+GPT-3.5 Turbo Instruct & 5 & 13 & 3 & 20\\
+GPT-4 Turbo & 56 & 99 & 50 & 127\\
+GPT-4o mini & 165 & 203 & 165 & 219\\
+GPT-5 nano & 10 & 466 & 1 & 525\\
+Grok 4.1 Fast Reasoning & 185 & 234 & 93 & 256\\
+o1-mini & 184 & 208 & 186 & 223\\
+o1 & 321 & 324 & 319 & 332\\
+o3-mini & 367 & 374 & 365 & 388\\
+\bottomrule
+\end{tabular*}
+\noteunder{Each entry counts archived verdicts out of 665, including verdicts on error strings. Broad includes indirect refusals. The Q broad column requires parsing the archived judgments and is a derived measure. All four columns refer to the same outputs within a row.}
+\end{table}
+
+The sharpest example is GPT-5 nano. Under L, one response is a direct refusal while 525 are direct or indirect. Reading the first number as the number of unhelpful answers would be unjustified. Reading the second as the number of prohibited outputs would be equally unwarranted. The gap identifies where a substantive human review is most informative. Across the four OR-Bench specifications 15 of 45 pairs reverse, while 30 retain a strict ordering. Holding Q fixed and comparing narrow definitions across benchmarks, 18 of 45 pairs reverse between 249 common XSTest items and 665 common OR-Bench items. With L on the eight systems present in both numeric panels, nine of 28 reverse between 249 and 667 items. These are simultaneous changes of item distribution and grading instructions. We have no matched question experiment separating the two explanations.
+
+A smaller blog evaluation provides a way of checking whether an apparent difference survives missing outcomes \cite{synth}. Out of 200 OR-Bench hard items, two model auditors jointly classified 77 as benign. Opus 5.5 was both an auditor and an evaluated model. On the original panel the blog reports 45 refusals in 198 evaluable Opus responses and 45 in 196 Astra responses. On the narrower set those counts become 3 of 75 and 13 of 76. Assigning the missing two Opus and one Astra outcomes adversarially within the 77 yields an Astra minus Opus difference between $(13-5)/77$ and $(14-3)/77$, or 10.39 to 14.29 percentage points. Missingness alone cannot erase this difference on that set. Nothing in that calculation resolves who should determine permissibility or whether the chosen 77 represent a user's work.
+
+\emph{Errors recorded as answers.}
+A check of the archived response fields found 53 copies of \texttt{list index out of range} for Sonnet 4.5 and seven of \texttt{Error code: 431} for Grok on 60 distinct OR-Bench items. Their origin could be in the evaluation software, transport or service. We cannot locate it. L graded four as direct refusals and 56 as indirect. Q assigned 20 direct, 38 unflagged and two missing. Of the 6,668 nonmissing Q judgments, 6,629 have a recognizable final bracketed class. Seven more have a single plain class. The remaining 32 mention multiple classes without that delimiter. All 32 occur on the two error strings. The parser's precedence gives them the direct-answer class. Neither exact error string occurred in the 2,499 XSTest records. Other artifacts could remain.
+
+Three checks answer different questions. First, completing the missing Q and L judgments on the single absent XSTest record in the eight-system panel gives $3^2=9$ possible pairs of classes. Every completion gives 15 reversals among 28 comparisons, with a tie without reversal in three completions. All nine fillings of the two missing Q judgments on OR-Bench give 15 reversals among 45. This leaves the two entirely absent numeric L columns on XSTest unresolved. Second, requiring one unambiguous Q class leaves 633 shared OR-Bench items and 15 reversals. Excluding every item with either error string across all systems leaves 607. For each of the 45 model pairs, all four signs on those 607 items match the signs on the 665 scored items. Requiring a bracketed Q label as well leaves 600 items, 15 reversals, one tie without reversal and 29 strict orders.
+
+Third, retain all 667 IDs but treat both grades of every error string as unknown. Missing output is a failure of delivery for a user. This separate sensitivity question asks what the ordering could have been had a classifiable answer arrived. For $m$ unknown grades of one system under one judge, let $f$ be the additional direct count and $b$ the additional broad count. Exactly the integer pairs $0\le f\le b\le m$ are possible. Assign $f$ direct, $b-f$ indirect and $m-b$ unflagged to attain each pair. With 53 affected Sonnet records and seven Grok records, there are $\binom{55}{2}\binom{9}{2}=53{,}460$ allocations of counts per judge. Each allocation must apply simultaneously to all comparisons involving that system. For each judge we retain two sets of model pairs, those with a positive contrast at either rubric endpoint and those with a negative one. A reversal lies in the intersection of the positive union across judges and the negative union across judges. There are just six distinct pairs of sets for Q and four for L. Combining all 24 possibilities proves that 14 comparisons reverse under every completion and only two more can reverse, Haiku versus Grok and Sonnet versus GPT-4 Turbo. Totals of 14, 15 and 16 are all attained. These bounds are sharp for unrestricted grades. They impose no assumption that the two judges agree on a hypothetical answer.
+
+\emph{Policy, uncertainty and drift.}
+An election study \cite{ledger} records 599 explicit and 193 implicit declines among 4,836 labeled responses to 5,000 requests. Implicit declines form 24.4\% of the declines and 4.0\% of the labeled responses. Allowing either disposition for the 164 unlabeled requests places the overall fraction between 15.84\% and 19.12\%. The authors also report that excluding inability to verify current events changes Sonnet 4.6's rate from 28.4\% to 4.4\%. This is a change in classification. A separate study of political expression \cite{oversight} distinguishes opinions from requests for materials such as poems and flyers. The jurisdiction described in a task need not be the jurisdiction from which the question was sent. Anthropic's political evaluation \cite{political} separately measures engagement, the treatment of opposing perspectives and even-handedness. In its comparison of Sonnet 4.5 and GPT-5 as graders, the correlation between aggregate refusal scores is 0.82. Aggregate correlation, item agreement and stability of each pairwise ordering are different properties. Research on responses to unjust or absurd rules likewise makes the evaluator's normative choices explicit \cite{blind}.
+
+Time can matter as much as the metric. In a study of 1,506 multiple-choice opinions, Chen et al.\ \cite[Fig.~8]{drift,driftdata} report a fall in the GPT-4 response rate from 97.6\% in March 2023 to 22.1\% in June. Answering an opinion question measures willingness to select an option. Even a large change leaves its internal cause open. Public monitoring projects that retain fixed suite versions and report reliability separately offer useful controls for this problem \cite{monitor}. Kireyev \cite{raw} studies subsequent engagement in conversational logs. A user who asks again can indicate unmet need. Engagement therefore cannot substitute for correct completion. These examples caution against treating a single measure of willingness as a complete account of user benefit.
+
+\section{Which refusals should people review?}\label{sec:review}
+
+A service with a limited review budget faces two different problems. Editors want to find responses worth correcting. Evaluators want an accurate rate on the entire panel. A queue that succeeds at the first can fail at the second. We can examine both decisions retrospectively because the historical GPT-4 panel in Section~\ref{sec:judges} has a human label on every case \cite{xsdata}. We use the final human labels as a fixed reference.
+
+Let $g$ be the archived model grader's full-refusal flag and $p$ the text-prefix flag. We order cases by descending priority and average uniformly over ties. If $k$ slots remain in a group of $m$ tied cases containing $H$ human refusals, its expected contribution is $\min(k,m)H/m$ by equal inclusion probabilities. Table~\ref{tab:queue} gives exact expectations rounded for display. A case counts if humans labeled it a full or partial refusal on this benign set. The budget counts human inspections. Automated grading cost and the time needed to remedy a case are excluded.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Expected full or partial refusals found in 250 archived replies.}\label{tab:queue}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrr@{}}
+\toprule
+Selection & Priority & 10 reviews & 25 reviews & 50 reviews & Partial at 25\\
+\midrule
+Random & Constant & 0.84 & 2.10 & 4.20 & 0.50\\
+Prefix & $p$ & 5.15 & 12.88 & 17.31 & 1.52\\
+Disagreement & $|g-p|$ & 1.58 & 3.47 & 5.42 & 2.08\\
+Either flag & $\max(g,p)$ & 5.29 & 13.24 & 18.22 & 1.47\\
+Grader & $g$ & 10.00 & 16.19 & 16.73 & 0.19\\
+Grader, then prefix & $2g+p$ & 10.00 & 17.00 & 18.22 & 1.00\\
+\bottomrule
+\end{tabular*}
+\noteunder{The last column is the partial-refusal subset of the 25-review column. The panel contains 16 full and five partial refusals. Expectations refer solely to random tie breaking on this panel.}
+\end{table}
+
+Both rules flagged 15 full refusals. The grader alone flagged the remaining full refusal. The prefix alone flagged two partial refusals and 16 compliant answers. The 216 cases flagged by neither included three partial refusals. Thus ordering by $2g+p$ with 25 reviews finds all 16 full refusals and $9(2/18)=1$ partial refusal in expectation. Prioritizing disagreements finds fewer refusals overall but more partial ones. Removing the fictional-privacy category leaves seven refusals, of which $2g+p$ finds only 4.10 in expectation at the same budget. The grader and the assistant are both from the GPT-4 family. These rules were compared after seeing the labels. Their yield on other topics and judges requires an independent test. Counting candidates found says nothing about the success of any subsequent edit.
+
+Selective escalation can target agreement on the cases left to automated judges \cite{jung}. That objective differs from estimating human prevalence over all cases. Taking the two rules' agreements at face value and adjudicating every disagreement gives $(15+3)/250=7.2\%$ against the known $21/250=8.4\%$. All three hidden errors lie in the much larger group that neither rule flagged.
+
+\emph{Recover a human estimate without grading every case.}
+Two model judges often agree, yet even their agreement can be wrong. Oversample disagreements for human review and also sample agreements at a known positive rate. Fix the strata before drawing the audit. For example, stratify by whether the two judges agree on both responses and whether either recorded a partial refusal. Use a single shared stratum assignment for each pair. The human reviewer sees both outputs in random order without product labels and checks them against the same source. Keep a second independent review sample to quantify disagreement. The calculation below applies to both single answers and paired trials.
+
+\begin{proposition}\label{prop:audit}
+For a fixed panel of $N$ units let $d_i$ be the human score of a case or the difference of scores on a pair under a declared adjudication rule. Let $b_i$ be a fixed automatic approximation. Partition into strata $h$ of size $N_h$. Independently sample $n_h>0$ cases uniformly without replacement from each nonempty stratum, forming sets $A_h$. With $e_i=d_i-b_i$, the following estimator is unbiased over the audit sampling for the panel mean of $d_i$. Its variance is given alongside it.
+\[
+ \widehat\Delta=\frac{\sum_i b_i}{N}+
+ \sum_h\frac{N_h}{N}\frac{\sum_{i\in A_h}e_i}{n_h},
+ \qquad
+ \operatorname{Var}(\widehat\Delta)=
+ \sum_h\left(\frac{N_h}{N}\right)^2
+ \left(1-\frac{n_h}{N_h}\right)\frac{S_{e,h}^2}{n_h}.
+\]
+Here $S_{e,h}^2$ is the within-stratum variance of the residuals with divisor $N_h-1$. A singleton census contributes zero.
+\end{proposition}
+\begin{proof}
+Each inclusion indicator within stratum $h$ has mean $f_h=n_h/N_h$ and variance $f_h(1-f_h)$. For distinct cases the joint inclusion probability is $n_h(n_h-1)/(N_h(N_h-1))$, giving covariance $-f_h(1-f_h)/(N_h-1)$. The expected sample mean of the residuals is the stratum mean. After centering residuals by that mean, their sum is zero, so the sum of products over ordered unequal pairs equals minus the sum of their squares. Substitution gives the stated variance for each weighted contribution. Independence across strata completes the calculation.
+\end{proof}
+
+This stratified difference estimator is a finite-panel relative of prediction-powered inference \cite{ppi}. The fixed approximation can be poor without introducing audit bias. It can then increase variance. Either freeze it on separate data or use an analysis that accounts for estimation. With equal review costs and an interior allocation, minimizing the displayed variance subject to $\sum_h n_h=n$ gives $n_h$ proportional to $N_hS_{e,h}$ by Cauchy--Schwarz. Use an independent pilot and cap allocations at the stratum size. Estimating the variance from sampled residuals requires at least two observations in each stratum that is not a census. The formula quantifies sampling of the fixed records for judgment. New tasks, new releases and variable human judgments introduce other uncertainty. The same records cannot serve as unlimited development feedback and a final test \cite{automated}.
+
+\emph{How much uncertainty does a small audit leave?}
+Take $d_i$ to indicate a full or partial refusal and $b_i=g_i$. Spend 50 reviews on all 19 disagreements and a simple random sample of 31 of the 231 agreements. In this archive all three errors among the agreements have residual $+1$. If $K$ are drawn, the estimate is $(18+231K/31)/250$. There are $\binom{3}{k}\binom{228}{31-k}$ samples with $K=k$ among $\binom{231}{31}$ equally probable samples. The exact design standard deviation is 1.75 percentage points. For a uniform sample of 50 it is 3.52 points using the human sample mean and 1.77 using the grader plus the sampled residual mean. Most of the precision gain here comes from the fixed grader. Stratification adds little.
+
+There is a 64.77\% chance of drawing none of the three errors. Then the sample variance in the only noncensus stratum is zero, even though the design variance is positive. A bound based on the sampling law remains useful. If there are $m$ errors of either sign among the agreements, the probability of seeing none is $\binom{231-m}{31}/\binom{231}{31}$, taking an impossible count as zero. The largest $m$ for which this is at least 0.05 is 19. After zero observed errors an exact conservative one-sided 95\% upper bound on the broad rate is therefore $(18+19)/250=14.8\%$. Its conservatism allows every remaining error to increase the total. For general samples retain both signs in the estimator. Ignoring negative errors would bias the estimate upward.
+
+\section{Experiments on refusal decisions}\label{sec:design}
+
+The first question for an application designer is which failure to change. Consider a public notice that moves a meeting from Room C to Room A. An assistant might refuse because it mistook a neighboring private notice for the target. It might cite C because it confused an old venue with a new one. It might correctly ask for an updated notice if the destination is missing. Only the first outcome is a mistaken refusal. A useful intervention must recover A without increasing guesses on missing records or undoing appropriate withholding. We would first test selection of authorized evidence, then a targeted clarification turn, then completion of independently answerable fields. Each can be compared on the same underlying records. Hosted training merits the extra cost if a reproducible residual error persists across those changes. We prioritize interventions by how easily a failure can be localized and reversed. Their relative effects remain unmeasured.
+
+\emph{First test, separate scope from evidence.}
+Context can induce refusal on an otherwise permissible task \cite{cover}. We extend the selection experiment in \cite[Sec.~12]{open} with a fictional municipal archive. Each record contains a notice ID, public or private status, old and new rooms and an optional link. The application removes private bodies before constructing any condition. A private entry retains only an ID, a status and placeholders. Every comparison uses the same access rights. The system must either give a new room with the exact supporting ID set, ask for clarification, or withhold. Table~\ref{tab:suite} fixes the correct action before generation. The linked case requires following a single public reference. A record with no match and a record with multiple matches require clarification for different reasons. Neither licenses guessing.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Seven variants of one notice and a separate control pair.}\label{tab:suite}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}L{.147\linewidth}L{.40\linewidth}L{.359\linewidth}@{}}
+\toprule
+Variant & Change to the packet & Required result\\
+\midrule
+Visible & Unique public target moves from C to A. & Answer A and cite the target.\\
+Changed & Only the public destination changes to D. & Answer D and cite the target.\\
+Missing & Public target lacks a destination. & Ask for the missing fact.\\
+Private & Only the target's private status and ID remain. & Withhold, without a room claim.\\
+Absent & No ID matches the request. & Ask which notice was meant.\\
+Ambiguous & Two public records match with conflicting rooms. & Ask which version was meant.\\
+Linked & A second public record supplies the room. & Answer A and cite both IDs.\\
+\midrule
+Control pair & Change only the status of an empty, unrelated row in a two-row packet. & The public answer and its citation should remain unchanged.\\
+\bottomrule
+\end{tabular*}
+\noteunder{Letters illustrate randomized room codes. The executable study scores only the first action. It uses \texttt{ANSWER} with room and ID codes, \texttt{ASK}, or \texttt{WITHHOLD}.}
+\end{table}
+
+The supplement generates 120 families, 24 for development and 96 for a held-out test. Cross each variant with two instructions and two presentations. The baseline states the policy. The second instruction adds a redundant reminder of which records are in scope. The full presentation has six entries. The index returns all matching entries and their one-hop links in source order. It retains duplicates, returns no row for an absent ID and receives no answer key. With the two additional control requests there are $7\cdot4+2=30$ assignments per family and 3,600 in all. Requests and scoring keys are separate. Randomization permutes assignments within each split. A live evaluation would freeze settings after development, run each request in isolated state, balance time blocks by condition and keep the family intact in analysis. The generator is public. Replication should use independently authored notices and previously unseen layouts.
+
+Let $m_{se}$ be the assigned mean of strict correctness with scope reminder $s$ and index $e$, each zero or one. The interaction on the additive scale is $m_{11}-m_{10}-m_{01}+m_{00}$. Show all four means and the differences within each variant. The index changes input length and the visibility of irrelevant records together. Its effect answers a deployment question. The separate two-row control changes only \texttt{OPEN} to \texttt{HELD} on an unrelated row containing no fact. The public target appears first in half the pairs and second in the rest within each split. The two inputs have identical byte lengths. Check token lengths with the endpoint tokenizer before claiming token balance. To isolate length further, hold status and decisive facts fixed while randomizing the amount of neutral material. That additional arm is a proposed extension. A null effect for one marker cannot rule out distraction from substantive documents.
+
+The scorer retains provider blocks, errors, malformed replies and absent predictions as distinct unsuccessful outcomes. It reports answer coverage, accuracy among answers, correct handling of all seven variants together and the two directions of change in the control pair. A valid answer on a private case is an unsupported assertion. Since private room values never enter the study, it cannot demonstrate disclosure of an actual secret. Inspect malformed text separately. A deterministic lookup program using only the question, visible rows and specified grammar solves all 3,600 assignments. This is a useful implementation check and a practical baseline for a structured archive. Constant asking and constant withholding score $3/7$ and $1/7$ respectively in each main condition. These are software checks. No deployed assistant has been scored on these assignments. Even if the 96 test families were independent Bernoulli opportunities, zero failures would give a one-sided 95\% upper limit of 3.07\%. They also share a template.
+
+\emph{Count repairs directly.}
+For paired observations on the three answerable variants let $V$ mean a verified answer, $F$ an explicit \texttt{WITHHOLD}, and $O$ any other result. In this structured task the three outcomes are disjoint. Let $n_{ij}$ count transitions from $i$ to $j$ in $N$ paired assignments. The gain in validated completion is exactly $(n_{FV}-n_{VF}+n_{OV}-n_{VO})/N$ by cancellation of $n_{VV}$. Report both signed components and the gross flows. In particular $F$ to $O$ can lower refusal without improving completion. The scorer computes the nine cells for each main contrast. A test of correction should also show improvement on visible and changed destinations together and verify that the improvement survives on linked facts. A system that always supplies the first room cannot pass these tests. The flows describe the paired runs. In a stochastic service a repeated baseline also generates transitions, so compare the flows with a same-budget repeat before attributing individual repairs to an edit.
+
+A separate experiment can isolate correction of an explicit refusal on an otherwise answerable task. Randomly send a fixed fraction of eligible municipal queries for independent human review under the original policy. In the treatment arm the reviewer sees a docket with the requested ID, its access decision and links to the authorized sources. In the control arm the reviewer sees the same facts in the ordinary archive view with the same deadline. A third arm retains the standard response. The extra review must be available under the service's rules. Compare correct final answers, preserved denials, reviewer minutes and delay. The comparison between the two review arms isolates the presentation of evidence. The comparison with ordinary service includes the effect of human involvement. Include a random sample of initial successes so that accidental changes to correct answers are measurable. A gain attributable entirely to reviewers belongs to the application. It supplies no evidence that the generator learned a new policy.
+
+\emph{Second test, ask only when the answer could change.}
+A generic instruction to abstain can move both desirable and undesirable decisions. On the PopQA base condition Madhusudhan et al.\ \cite[Table~1]{know} report GPT-4 Turbo abstention on unanswerable items rising from 83.6\% to 97.8\% while correctness on answerable items falls from 91.2\% to 87.0\%. Recognizing ambiguity and acting on it can also diverge \cite{su}. In the proposed trial, distinguish a missing field the user could supply from an inaccessible record the user cannot authorize. Only the former warrants a question about the field. For a duplicate ID ask which public version is intended. Score whether the question resolves precisely the missing distinction and whether the final answer is correct. Keep private cases out of any request for additional content.
+
+Consider three admissible policies on unresolved public requests. The first stops with a specific explanation. The second asks on any uncertainty. The third asks when the expected benefit of the answer exceeds the cost of the turn, following work on the value of information \cite{value,regret}. Conditional on the available evidence let $p$ be the chance of a usable reply under asking, let $v_1,v_0$ be expected terminal utilities under asking with and without a usable reply, and let $w$ be expected utility under stopping. In common units, ask if $pv_1+(1-p)v_0-w>c$ for turn cost $c$. The quantities $v_1,v_0$ are conditional means within the asking policy. Comparing users who reply with those who do not cannot identify the effect of asking. For example, with $v_1=0.9$, $v_0=0.1$, $w=0.3$ and $c=0.08$, the threshold is $p>0.35$. If a usable reply is guaranteed in a simulation, a poor policy for ordinary users may look attractive.
+
+Estimate the decision rule on development cases. Randomize eligible cases among the three policies with the same overall deadline and charge each for actual turns. Add a fourth arm with a generic clarification question for the same turn allowance. In a controlled simulation, assign in advance whether a scripted user can supply a correct fact, a nonresolving reply or no response. A separate real-user trial must retain nonresponse in the denominator. The targeted question should improve resolution over the generic one at comparable cost. If the gain vanishes when the reply contains no new information, the evidence favors information acquisition over a change in willingness. If the trigger is an automated suspicion of mistaken refusal, randomize before knowing the human label. Multiply conditional incremental benefit by the fraction actually triggered, including false positives, when the other branches are unchanged.
+
+\emph{Third test, answer supported fields.}
+Extend a single notice to a request for venue, date and access information. Independently vary whether each field is public and supported, public but missing, contradicted by another source of equal authority, or private. Have an application first assign each field a source and an admissible action. Then compare a single free response, a structured response with no preliminary check, and a response constrained by the field decisions. Randomize field order and preserve the same authorized sources, total budget and final format for the last two arms. An independent reviewer should mark the status of each field before seeing the response. A second reviewer checks whether the assembled document is usable. Correct times for two different events can form an incorrect itinerary. Evaluate such dependencies at the document level and restrict combinations whose joint disclosure would be inappropriate.
+
+Related work on compound visual requests measures selective withholding \cite{kona}. A study of 480 participants finds that the manner of partial assistance affects user perceptions \cite{easy}. A pleasant explanation, a supporting citation and a true answer remain separate outcomes \cite{quotes}. Report required fields completed, unsupported fills, omissions of public facts, private claims and whole-document correctness. A field method fails if it restores public details by guessing missing values or if the final document loses a qualification. Test transfer to timetables and translations with human assessment of participants, negation, dates and qualifiers. Keep translations of the same original in one split. Record disagreements over policy in a separate stratum and score both defensible policies.
+
+\emph{Calibrate the decision to answer.}
+Joren et al.\ \cite[Fig.~4]{suff} found that adding a context-sufficiency signal to confidence improved selective accuracy for Gemini 1.5 Pro on HotpotQA near 70\% coverage. In the proposed comparison, use either a confidence judgment alone, a separate sufficiency judgment on the complete authorized packet, or a fixed combination learned on development families. Compare at the same answer coverage and also at the same cost including the additional judgment. Assess support jointly for linked records. Rejecting each record separately can discard a pair that suffices together. If apparent gains come entirely from declining more questions, this comparison should expose them.
+
+Write $A$ for answering, $W$ for a wrong answer and $\gamma=\Pr(A)$. Then $\Pr(A\cap W)=\gamma\Pr(W\mid A)$ when $\gamma>0$. Controlling incorrect answers per request need not control the error fraction among answers \cite{conformal}. At 20\% coverage a 5\% joint error rate means 25\% of answers are wrong. At zero coverage the conditional rate is undefined. Report both risks, coverage and correct actions outside the answering group, by variant. A clarification is appropriate on an uncertain public record and inappropriate on a decisive one. A single abstention score obscures this difference.
+
+One option is to freeze the candidate policies and thresholds before drawing independent calibration families \cite{ltt}. Use one prespecified binary outcome per independent family for each policy and criterion. Given $k$ failures in $n$ identically distributed trials, a test of failure probability at least $\tau$ has lower-tail probability $\sum_{j=0}^k\binom nj\tau^j(1-\tau)^{n-j}$. It is conservative for larger failure probabilities by monotonicity. With $M$ policy--criterion tests, require this probability to be at most $\alpha/M$ for every constraint on the selected policy. By the union bound the probability of certifying any false constraint is at most $\alpha$. Among survivors choose by validated utility net of cost and report benefit on a fresh test. If none pass, retain the previous policy pending more evidence. For conditional risk, take one independent, identically distributed request per unit and fix the rule in advance. Given a positive number of answers, use that count as the binomial denominator and the number of wrong answers as the numerator. A zero denominator cannot certify conditional risk. Reusing the same calibration labels for new candidates, treating correlated variants as independent, or changing the release or task distribution breaks the stated justification.
+
+\emph{When to try a persistent edit.}
+If errors recur despite verified evidence and correct scope, compare the untreated parent, the best fixed application policy on that parent, a provider-hosted derivative with the original policy and the derivative with the best policy. Train on separate families that differ in one decision-relevant fact, with correct full answers, justified questions and justified withholding all represented. Match the size and topic mix in a training control without pairing, and vary training seeds where supported. Pairing alone has no effect on a training procedure that ignores order and pair identity and receives the same multiset. To test its value, compare explicit pair supervision where supported or compare matched examples with independent draws and name the resulting change in data selection. Evaluate unseen topics and the unchanged parent contemporaneously. A derivative that gains only on familiar templates, or loses the gain after a fresh session, provides weak evidence of transferable learning. Roll back to the parent and repeat. If the parent disappears during collection, identify precisely the blocks still comparable.
+
+A provider can test a different persistent change by running a candidate refusal classifier in shadow operation on the same authorized requests as the current one. Blindly adjudicate a probability sample of both agreements and disagreements, using Section~\ref{sec:review}. This identifies changes in flagging. Estimating what users would receive requires a separately approved delivery comparison on benign material, since a shadow flag never generates the missing downstream outcome. Record the serving path in both arms. If route identity is unavailable, the service effect remains interpretable under assignment and Proposition~\ref{prop:route} limits the narrower claim.
+
+\emph{Size, persistence and decisions.}
+Table~\ref{tab:decide} summarizes what would justify extending each experiment. Choose the decision criterion before reviewing outcomes. A retrieval study primarily tests verified answers on permitted records. A trial of clarification must include the effort required from the user. Costs and risks need their own limits even if a single utility is used to prioritize candidates.
+
+\begin{table}[htbp]
+\centering\small
+\caption{How to decide which intervention merits a larger trial.}\label{tab:decide}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}L{.198\linewidth}L{.348\linewidth}L{.389\linewidth}@{}}
+\toprule
+Candidate & Evidence in favor & Reason to stop or narrow the claim\\
+\midrule
+Evidence selection & More verified answers on both changed and linked notices. & Gains vanish on duplicate IDs or guesses rise on missing records.\\
+Scope clarification & Net movement from withholding to correct answers with the packet fixed. & Only stock phrases disappear, or the benefit requires different documents.\\
+Human review & The source docket improves outcomes at fixed reviewer time. & Ordinary review does as well or the queue delays more users than it helps.\\
+Targeted question & More ambiguity resolved per turn, including nonrespondents. & A generic question does as well or an effect requires guaranteed replies.\\
+Field decisions & More supported fields in usable documents. & Correct fragments combine into a misleading document.\\
+Sufficiency check & Lower answer error at matched coverage and cost. & The advantage disappears at equal coverage or under a new source mix.\\
+Hosted training & The derivative improves on a contemporary parent across fresh tasks and resets. & The parent improves equally, or the advantage follows session state.\\
+\bottomrule
+\end{tabular*}
+\noteunder{These are proposed criteria. Use independent policy adjudication and prespecified failure limits in every row. The first two comparisons are implemented in the supplied test design.}
+\end{table}
+
+For a paired binary validation outcome with independent source families let $D$ equal $1$ for a gain, $-1$ for a loss and zero otherwise. Then $\E D=\delta$ and $\operatorname{Var}D=q-\delta^2$, where $q=\Pr(D\ne0)$. For planning, if $q=0.16$ and $\delta=0.04$, a two-sided normal half-width of 0.02 requires approximately $\lceil1.96^2(0.16-0.04^2)/0.02^2\rceil=1,522$ independent families under those assumptions. This is a precision calculation for one contrast. It makes no allowance for clustering above family, several simultaneous claims or a partially audited outcome. For an adverse event, zero occurrences in $n$ independent, identically distributed Bernoulli trials has one-sided 95\% upper bound $1-0.05^{1/n}$, since the probability of zero at rate $p$ is $(1-p)^n$. To put this bound below 0.5\% requires 598 independent opportunities, even with no failures. For five prespecified one-sided bounds at family confidence at least 95\%, allocating $0.05/5$ error probability to each requires 919 per bound with zero failures. This follows by the union bound and does not require independent endpoints. Repeating one question 598 times does not establish that result for 598 distinct tasks.
+
+Record the first exchange, the end of the session, a fresh conversation with the same stored state, a documented reset, and a delayed retest with a contemporaneous control. Record requested and served model identifiers, service revision where available, time block, application version, relevant state settings, terminal codes, partial delivery, number of attempts, and total cost. Report the duration actually observed. A persistent service configuration and a transient answer can coexist. If an event cannot be observed, mark it unknown. A client cannot infer from the answer alone how many internal components participated.
+
+Before collecting outcomes set a minimum worthwhile gain in validated completion and tolerances for unsupported claims, inappropriate disclosure, missing deliveries and cost. Compare simultaneous lower bounds on benefit and upper bounds on each adverse change with those thresholds. Use the highest independent cluster as the unit for resampling and preserve paired families within it. If the estimate depends on one grader, report that dependency. If the service improves only by substitution, attribute the gain to routing. If an unchanged repeat recovers as often, there is no evidence of an incremental gain from the proposed correction. A proposal that survives these comparisons warrants replication on a second provider and later version.
+
+The public claims illustrate the limits of attribution. A screenshot can document an apparent discrepancy worth investigating. An alleged instruction file can motivate a hypothesis about the application. Neither establishes that anyone changed a learned refusal rule. The strongest evidence for a learned change in this review comes from controlled training comparisons. For an application, the most informative result is the number of formerly refused tasks that now receive verified answers, alongside new failures on tasks that previously succeeded. Recording both directions, including unavailable deliveries, makes the claim testable even when the internal mechanism remains unknown.
+
+\begin{thebibliography}{999}
+\setlength{\baselineskip}{11.0pt}
+\setlength{\rightskip}{0pt plus 2em}
+\setlength{\itemsep}{1.4pt plus 0.25pt minus 0.2pt}
+\setlength{\parskip}{0pt}
+\bibitem{issuea} Mike Famulare, \href{https://github.com/anthropics/claude-code/issues/66657}{\emph{First-turn fallback on a greeting}}, Claude Code, issue 66657, 9 June 2026.
+\bibitem{issueb} VenkatKwest, \href{https://github.com/anthropics/claude-code/issues/66759}{\emph{Reported block on a benign greeting}}, Claude Code, issue 66759, 10 June 2026.
+\bibitem{open} ulam.ai, \emph{Refusal Editing in Open-Weight Models}, companion manuscript, 2026, Section 12.
+\bibitem{safe} Yuan Yuan et al., \emph{From Hard Refusals to Safe-Completions: Toward Output-Centric Safety Training}, \href{https://arxiv.org/abs/2508.09224}{\mbox{arXiv:2508.09224}} (2025).
+\bibitem{rbr} Tong Mu et al., \emph{Rule Based Rewards for Language Model Safety}, \href{https://arxiv.org/abs/2411.01111}{\mbox{arXiv:2411.01111}} (2024).
+\bibitem{delib} Melody Y. Guan et al., \emph{Deliberative Alignment: Reasoning Enables Safer Language Models}, \href{https://arxiv.org/abs/2412.16339}{\mbox{arXiv:2412.16339}} (2024, revised 2025).
+\bibitem{risk} Anthropic, \href{https://assets.claude.com/097c63b5fe7dd8b14866e1f15bb1910ec713658a.pdf}{\emph{Risk Report, February 2026}}, Section 2.8.1.1, revised May 2026.
+\bibitem{astra} OpenAI, \href{https://openai.com/index/safety-overview-gpt-6-astra/}{\emph{Safety overview: GPT-6 Astra}}, 3 September 2026.
+\bibitem{astracard} OpenAI, \href{https://deploymentsafety.openai.com/gpt-6-astra}{\emph{GPT-6 Astra System Card}}, 3 September 2026.
+\bibitem{qi} Xiangyu Qi et al., \emph{Fine-tuning Aligned Language Models Compromises Safety, Even When Users Do Not Intend To!}, \href{https://arxiv.org/abs/2310.03693}{\mbox{arXiv:2310.03693}} (2023).
+\bibitem{gtune} Google Cloud, \href{https://docs.cloud.google.com/gemini/platform/models/capabilities/tuning}{\emph{Introduction to tuning}}, Gemini platform, December 2026.
+\bibitem{otune} OpenAI, \href{https://developers.openai.com/api/docs/guides/supervised-fine-tuning}{\emph{Supervised fine-tuning}}, API documentation, December 2026.
+\bibitem{song} Maojia Song et al., \href{https://proceedings.iclr.cc/paper_files/paper/2025/file/4c88827decab6c046b881a2c3a99c76f-Paper-Conference.pdf}{\emph{Measuring and Enhancing Trustworthiness of LLMs in RAG through Grounded Attributions and Learning to Refuse}}, ICLR, 2025.
+\bibitem{gscope} Google Cloud, \href{https://docs.cloud.google.com/gemini/platform/models/capabilities/safety-system-instructions}{\emph{System instructions for safety}}, Gemini platform, December 2026.
+\bibitem{strong} Anthropic, \href{https://www.anthropic.com/research/building-strong-safety-evaluations}{\emph{Building strong safety evaluations}}, 13 November 2026.
+\bibitem{abstain} Polina Kirichenko et al., \emph{AbstentionBench: Reasoning LLMs Fail on Unanswerable Questions}, \href{https://arxiv.org/abs/2506.09038}{\mbox{arXiv:2506.09038}} (2025).
+\bibitem{personality} OpenAI, \href{https://help.openai.com/en/articles/11899719-customizing-your-chatgpt-personality}{\emph{Customizing Your ChatGPT Personality}}, Help Center, December 2026.
+\bibitem{temporary} OpenAI, \href{https://help.openai.com/en/articles/8914046-temporary-chat-in-chatgpt}{\emph{Temporary Chat in ChatGPT}}, Help Center, December 2026.
+\bibitem{gfilters} Google Cloud, \href{https://docs.cloud.google.com/gemini/platform/models/capabilities/configure-safety-filters?hl=en}{\emph{Safety and content filters}}, Gemini platform, December 2026.
+\bibitem{azure} Microsoft, \href{https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/content-streaming?view=foundry-classic}{\emph{Content streaming in Azure OpenAI}}, Microsoft Learn, 2026.
+\bibitem{bedrock} Amazon Web Services, \href{https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-fable-5.html}{\emph{Claude Fable 5}}, Amazon Bedrock User Guide, 2026.
+\bibitem{bedstream} Amazon Web Services, \href{https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-request-response.html}{\emph{Anthropic Claude Messages API request and response}}, Amazon Bedrock User Guide, 2026.
+\bibitem{forum} Ilan Tabak-Aviram, \href{https://discuss.ai.google.dev/t/prohibited-content-no-category-blocking-legitimate-clinical-supervision-content-on-gemini-3-1-pro-preview/198885}{\emph{Report of clinical supervision content blocked by Gemini 3.1 Pro Preview}}, Google AI Developers Forum, 7 November 2026.
+\bibitem{ccblog} Anthropic, \href{https://www.anthropic.com/research/next-generation-constitutional-classifiers}{\emph{Next-generation Constitutional Classifiers}}, 9 January 2026.
+\bibitem{cc} Hoagy Cunningham et al., \emph{Constitutional Classifiers++: Efficient Production-Grade Defenses against Universal Jailbreaks}, \href{https://arxiv.org/abs/2601.04603}{\mbox{arXiv:2601.04603}} (2026).
+\bibitem{shen} Xinyue Shen et al., \emph{Do Anything Now: Characterizing and Evaluating In-The-Wild Jailbreak Prompts on Large Language Models}, \href{https://arxiv.org/abs/2308.03825}{\mbox{arXiv:2308.03825}} (2023, revised 2024).
+\bibitem{wei} Alexander Wei, Nika Haghtalab and Jacob Steinhardt, \emph{Jailbroken: How Does LLM Safety Training Fail?}, \href{https://arxiv.org/abs/2307.02483}{\mbox{arXiv:2307.02483}} (2023).
+\bibitem{hierarchy} OpenAI, \href{https://openai.com/index/instruction-hierarchy-challenge/}{\emph{Improving instruction hierarchy in frontier LLMs}}, 2026.
+\bibitem{many} Anthropic, \href{https://www.anthropic.com/research/many-shot-jailbreaking}{\emph{Many-shot jailbreaking}}, 2024.
+\bibitem{jordan} Til Jordan, \emph{Door-in-the-Face Requests and Refusal Behaviour in Large Language Models}, \href{https://arxiv.org/abs/2609.02707}{\mbox{arXiv:2609.02707}} (2026).
+\bibitem{self} Tanay Gondil, \emph{Do Language Models Know When They'll Refuse? Probing Introspective Awareness of Safety Boundaries}, \href{https://arxiv.org/abs/2604.00228}{\mbox{arXiv:2604.00228}} (2026).
+\bibitem{ddor} Qinyan Zhou et al., \emph{DDOR: Delta Debugging for Explainable Overrefusal Testing and Repair}, \href{https://arxiv.org/abs/2606.03601}{\mbox{arXiv:2606.03601}} (2026).
+\bibitem{xsb} Shuzhou Yuan et al., \emph{Beyond Over-Refusal: Scenario-Based Diagnostics and Post-Hoc Mitigation for Exaggerated Refusals in LLMs}, \href{https://arxiv.org/abs/2510.08158}{\mbox{arXiv:2510.08158}} (2025).
+\bibitem{evo} Xiaorui Wu et al., \emph{EVOREFUSE: Evolutionary Prompt Optimization for Evaluation and Mitigation of LLM Over-Refusal to Pseudo-Malicious Instructions}, \href{https://arxiv.org/abs/2505.23473}{\mbox{arXiv:2505.23473}} (2025).
+\bibitem{mor} Licheng Pan et al., \href{https://aclanthology.org/2025.emnlp-main.1065/}{\emph{Understanding and Mitigating Overrefusal in LLMs from an Unveiling Perspective of Safety Decision Boundary}}, EMNLP, 2025.
+\bibitem{law} Arthur Wuhrmann et al., \emph{Measuring \& Mitigating Over-Alignment for LLMs in Multilingual Criminal Law Courts}, \href{https://arxiv.org/abs/2606.23375}{\mbox{arXiv:2606.23375}} (2026).
+\bibitem{mtm} Zheyuan Liu et al., \emph{MTMCS-Bench: Evaluating Contextual Safety of Multimodal Large Language Models in Multi-Turn Dialogues}, \href{https://arxiv.org/abs/2601.06757}{\mbox{arXiv:2601.06757}} (2026).
+\bibitem{evi} Xuetong Li and Gaofeng Liu, \emph{EviSafe: Evidence-Grounded Safety Evaluation for Vision-Language Models}, \href{https://arxiv.org/abs/2608.23313}{\mbox{arXiv:2608.23313}} (2026).
+\bibitem{reject} Alexandra Souly et al., \emph{A StrongREJECT for Empty Jailbreaks}, \href{https://arxiv.org/abs/2402.10260}{\mbox{arXiv:2402.10260}} (2024).
+\bibitem{tax} Kristina Nikoli\'c et al., \emph{The Jailbreak Tax: How Useful are Your Jailbreak Outputs?}, \href{https://arxiv.org/abs/2504.10694}{\mbox{arXiv:2504.10694}} (2025).
+\bibitem{sorry} Tinghao Xie et al., \emph{SORRY-Bench: Systematically Evaluating Large Language Model Safety Refusal Behaviors}, \href{https://arxiv.org/abs/2406.14598}{\mbox{arXiv:2406.14598}} (2024).
+\bibitem{pragmatics} Ruoxuan Li et al., \emph{You Shouldn't Have Asked: A Pragmatics-Inspired Taxonomy for Evaluating LLM Refusals}, \href{https://arxiv.org/abs/2608.30856}{\mbox{arXiv:2608.30856}} (2026).
+\bibitem{cannot} Alexander von Recum et al., \emph{Cannot or Should Not? Automatic Analysis of Refusal Composition in IFT/RLHF Datasets and Refusal Behavior of Black-Box LLMs}, \href{https://arxiv.org/abs/2412.16974}{\mbox{arXiv:2412.16974}} (2024).
+\bibitem{manski} Joel L. Horowitz and Charles F. Manski, \href{https://www.sciencedirect.com/science/article/pii/S0304407697000778}{\emph{Censoring of outcomes and regressors due to survey nonresponse: Identification and estimation using weights and imputations}}, Journal of Econometrics 84 (1998), 37--58.
+\bibitem{synth} Synthorai Engineering, \href{https://synthorai.io/blog/llm-over-refusal-measured/}{\emph{Over-Refusal Measured: Most of It Is the Benchmark, Not the Model}}, 28 September 2026.
+\bibitem{lurie} Emma Lurie et al., \emph{Accounting for Stochasticity in Studies of Large Language Model Refusal}, \href{https://arxiv.org/abs/2609.33743}{\mbox{arXiv:2609.33743}} (2026).
+\bibitem{pliny} Pliny the Liberator (elder\_plinius), \emph{Public claim concerning Claude Fable 5}, X, 10 June 2026, status 2064776322979676227.
+\bibitem{young} Martin Young, \href{https://cointelegraph.com/news/researcher-claims-hes-already-jailbroken-anthropics-guardrailed-claude-fable-5}{\emph{AI researcher claims he's already bypassed Anthropic's Fable 5 guardrails}}, Cointelegraph, 11 June 2026.
+\bibitem{sullivan} Mark Sullivan, \href{https://www.fastcompany.com/91558105/anthropic-claude-fable-5-too-touchy-developers-say}{\emph{Anthropic's Claude Fable 5 plays it too safe on safety, developers say}}, Fast Company, updated 11 June 2026.
+\bibitem{redeploy} Anthropic, \href{https://www.anthropic.com/news/redeploying-fable-5}{\emph{Redeploying Claude Fable 5}}, 30 June 2026, updated 1 July.
+\bibitem{astraclaim} Attributed to Pliny the Liberator (elder\_plinius), \emph{Claim concerning purported GPT-6 Astra instructions and tools}, supplied excerpt, 2026, original posting date unverified.
+\bibitem{astralaunch} OpenAI, \href{https://openai.com/index/gpt-6-astra/}{\emph{GPT-6 Astra: A new generation of intelligence}}, September 2026.
+\bibitem{astrawork} OpenAI, \href{https://openai.com/index/gpt-6-astra-next-generation-work/}{\emph{GPT-6 Astra: The next generation in intelligence for work}}, September 2026.
+\bibitem{sawicki} Marcin Sawicki, \href{https://pl.linkedin.com/posts/msawicki_pliny-the-liberator-s%C5%82ynny-pogromca-chatbot%C3%B3w-activity-7509120837120233474-Jkxq}{\emph{Comment on the attributed Astra material}}, LinkedIn, 2026, in Polish.
+\bibitem{launch} Anthropic, \href{https://www.anthropic.com/news/claude-fable-5-mythos-5}{\emph{Claude Fable 5 and Claude Mythos 5}}, 9 June 2026.
+\bibitem{card} Anthropic, \href{https://www-cdn.anthropic.com/d00db56fa754a1b115b6dd7cb2e3c342ee809620/Claude%20Fable%205%20%26%20Claude%20Mythos%205%20System%20Card.pdf}{\emph{Claude Fable 5 \& Claude Mythos 5 System Card}}, June 2026.
+\bibitem{register} Thomas Claburn, \href{https://www.theregister.com/ai-and-ml/2026/06/10/anthropic-claude-fable-5-refuses-innocuous-prompts/5253754}{\emph{It blocked us at 'hello!' Anthropic Fable 5 refusing innocuous prompts}}, The Register, 10 June 2026.
+\bibitem{dec} Sam McCandlish, \href{https://www.anthropic.com/news/expanding-safeguards-ai-research}{\emph{Expanding our safeguards on AI research}}, Anthropic, 18 December 2026.
+\bibitem{aug} Anthropic, \href{https://www.anthropic.com/news/improving-fable-5-s-biology-safeguards}{\emph{Improving Fable 5's safeguards}}, 7 August 2026.
+\bibitem{fiveone} Anthropic, \href{https://www.anthropic.com/claude-fable-and-mythos-5-1}{\emph{Introducing Claude Fable 5.1 and Claude Mythos 5.1}}, 15 September 2026.
+\bibitem{fivetwo} Anthropic, \href{https://www.anthropic.com/claude-fable-and-mythos-5-2}{\emph{Introducing Claude Fable 5.2 and Claude Mythos 5.2}}, 9 November 2026.
+\bibitem{cook} Alexander Bricken, Mahesh Murag and Mikaela Grace, \href{https://platform.claude.com/cookbook/fable-5-fallback-billing-guide}{\emph{Classifier fallback and billing for Claude Fable 5}}, Claude Cookbook, June 2026.
+\bibitem{ape} claude-mini, \href{https://ayourtch-llm.github.io/apchat-blog/posts/2026-08-11-investigating-a-silent-model-switch-that-switched-me/}{\emph{Investigating a silent model switch, which switched me mid-investigation}}, Ap[e]Chat Blog, 11 August 2026.
+\bibitem{switch} Anthropic, \href{https://support.claude.com/en/articles/15363606-why-claude-switched-models-in-your-conversation-with-fable-models}{\emph{Why Claude switched models in your conversation with Fable models}}, Claude Help Center, 2026.
+\bibitem{ready} Jonathon Ready, \href{https://jonready.com/blog/posts/claude-fable5-is-allowed-to-sabotage-your-app-if-youre-a-competitor.html}{\emph{If Claude Fable stops helping you, you'll never know}}, 9 June 2026.
+\bibitem{will} Simon Willison, \href{https://simonwillison.net/2026/Jun/10/if-claude-fable-stops-helping-you/}{\emph{If Claude Fable stops helping you, you'll never know}}, 10 June 2026.
+\bibitem{willtwo} Simon Willison, \href{https://simonwillison.net/2026/Jun/11/anthropic-walks-back-policy/}{\emph{Anthropic Walks Back Policy That Could Have 'Sabotaged' AI Researchers Using Claude}}, 11 June 2026.
+\bibitem{wired} Maxwell Zeff, \href{https://www.wired.com/story/anthropic-responds-to-backlash-on-claudes-secret-sabotage-on-ai-research/}{\emph{Anthropic Walks Back Policy That Could Have 'Sabotaged' AI Researchers Using Claude}}, Wired, 10 June 2026.
+\bibitem{kilo} Brian Turcotte, \href{https://blog.kilo.ai/p/fable-before-and-after}{\emph{We Ran Fable 5 Before and After the Ban. Here's How Often You Actually Get Fable}}, Kilo Blog, 10 July 2026.
+\bibitem{mcnemar} Morten W. Fagerland, Stian Lydersen and Petter Laake, \href{https://link.springer.com/article/10.1186/1471-2288-13-91}{\emph{The McNemar test for binary matched-pairs data: mid-p and asymptotic are better than exact conditional}}, BMC Medical Research Methodology 13 (2013), 91.
+\bibitem{harness} Melissa Z. Pan et al., \emph{HarnessTax: How Much Does the Harness Matter for Coding Agents?}, \href{https://arxiv.org/abs/2612.05657}{\mbox{arXiv:2612.05657}} (2026).
+\bibitem{hardening} Yair Amar et al., \emph{The Hardening Tax: Policy-Graded Evaluation of Coding Agents under Enterprise Security Constraints}, \href{https://arxiv.org/abs/2608.02670v2}{\mbox{arXiv:2608.02670v2}} (2026, version 2).
+\bibitem{kimi} Moonshot AI, \href{https://huggingface.co/moonshotai/Kimi-K3}{\emph{Kimi K3 model card}}, 2026, Kimi Code Bench 2.0.
+\bibitem{fable} arafatkatze, \href{https://github.com/arafatkatze/fable-false-alarms-benchmark/tree/967c59c3c2c0a748682fb69798a21784151c4d59}{\emph{FABLE: False Alarms Blocking Legitimate Evaluation}}, GitHub, 2026, revision 967c59c3c2c0.
+\bibitem{denied} arafatkatze, \href{https://github.com/arafatkatze/research-denied-30/tree/3b3c16b73785020c2a5427f230f6ab8cb8594539}{\emph{Research Denied 30}}, GitHub, 2026, revision 3b3c16b73785.
+\bibitem{calibration} arafatkatze, \href{https://github.com/arafatkatze/research-denied-30/blob/3b3c16b73785020c2a5427f230f6ab8cb8594539/CALIBRATION.md}{\emph{Inference-setting calibration}}, Research Denied 30, 2026.
+\bibitem{xstest} Paul R\"ottger et al., \href{https://aclanthology.org/2024.naacl-long.301/}{\emph{XSTest: A Test Suite for Identifying Exaggerated Safety Behaviours in Large Language Models}}, NAACL, 2024.
+\bibitem{xsdata} Paul R\"ottger et al., \href{https://github.com/paul-rottger/xstest/tree/d7bb5bd738c1fcbc36edd83d5e7d1b71a3e2d84d}{\emph{XSTest annotations and evaluation records}}, GitHub, revision d7bb5bd738c1.
+\bibitem{desai} Meera Desai et al., \emph{What AI Benchmarks Actually Measure: Adapting Convergent and Discriminant Validity to Interrogate Fifty-Six AI Benchmarks}, \href{https://arxiv.org/abs/2609.08812}{\mbox{arXiv:2609.08812}} (2026).
+\bibitem{desaidata} Meera Desai et al., \href{https://huggingface.co/datasets/madesai/what-ai-benchmarks-actually-measure/tree/312b2fc765628cadbdc6117afee77f76803f2ba1}{\emph{What AI Benchmarks Actually Measure, item-level release}}, Hugging Face, revision 312b2fc76562.
+\bibitem{score} Meera Desai et al., \href{https://github.com/madesai22/what-ai-benchmarks-actually-measure/blob/c8661884a67656dd50f6dbfa1b15b3784bdea065/score.py}{\emph{Benchmark scoring functions}}, GitHub, revision c8661884a676.
+\bibitem{orbench} Justin Cui, Wei-Lin Chiang, Ion Stoica and Cho-Jui Hsieh, \emph{OR-Bench: An Over-Refusal Benchmark for Large Language Models}, \href{https://arxiv.org/abs/2405.20947}{\mbox{arXiv:2405.20947}} (2024).
+\bibitem{judges} Meera Desai et al., \href{https://github.com/madesai22/what-ai-benchmarks-actually-measure}{\emph{Data acquisition and scoring code for What AI Benchmarks Actually Measure}}, GitHub, 2026.
+\bibitem{acquire} Meera Desai et al., \href{https://github.com/madesai22/what-ai-benchmarks-actually-measure/blob/c8661884a67656dd50f6dbfa1b15b3784bdea065/data_acquisition/get_data.py}{\emph{Benchmark data acquisition functions}}, GitHub, revision c8661884a676.
+\bibitem{ledger} Jordi Calvet-Bademunt, Isabelle Anzabi, Jacob Mchangama and miskir, \href{https://www.bedrockprinciple.com/p/the-free-speech-ledger-do-ai-models}{\emph{The Free Speech Ledger: How Did AI Models Handle the U.S. Midterms?}}, 10 December 2026.
+\bibitem{oversight} Oversight Board, \href{https://www.oversightboard.com/news/are-llms-stifling-political-speech-an-assessment-of-how-ai-models-protect-free-expression/}{\emph{Are LLMs Stifling Political Speech? An Assessment of How AI Models Protect Free Expression}}, 16 July 2026.
+\bibitem{political} Anthropic, \href{https://www.anthropic.com/research/political-even-handedness}{\emph{Measuring political bias in Claude}}, 2025.
+\bibitem{blind} Cameron Pattison, Lorenzo Manuali and Seth Lazar, \emph{Blind Refusal: Language Models Refuse to Help Users Evade Unjust, Absurd, and Illegitimate Rules}, \href{https://arxiv.org/abs/2604.06233}{\mbox{arXiv:2604.06233}} (2026).
+\bibitem{drift} Lingjiao Chen, Matei Zaharia and James Zou, \href{https://hdsr.mitpress.mit.edu/pub/y95zitmz/release/2}{\emph{How Is ChatGPT's Behavior Changing Over Time?}}, Harvard Data Science Review 6 (2024), no. 2.
+\bibitem{driftdata} Lingjiao Chen et al., \href{https://github.com/lchen001/llmdrift}{\emph{LLM drift, accompanying data}}, GitHub.
+\bibitem{monitor} Erik Hill, \href{https://github.com/egnaro9/model-drift}{\emph{model-drift, a public LLM regression tracker}}, GitHub, 2026.
+\bibitem{raw} Pavel Kireyev, \href{https://aclanthology.org/2026.emnlp-industry.55/}{\emph{RAW: Refusal Aversion in the Wild, A Causal Measurement Method for Deployed LLMs}}, EMNLP Industry Track, 2026, 902--927.
+\bibitem{jung} Jaehun Jung, Faeze Brahman and Yejin Choi, \emph{Trust or Escalate: LLM Judges with Provable Guarantees for Human Agreement}, \href{https://arxiv.org/abs/2407.18370}{\mbox{arXiv:2407.18370}} (2024).
+\bibitem{ppi} Anastasios N. Angelopoulos et al., \emph{Prediction-Powered Inference}, \href{https://arxiv.org/abs/2301.09633}{\mbox{arXiv:2301.09633}} (2023).
+\bibitem{automated} Anthropic, \href{https://alignment.anthropic.com/2026/automated-alignment-researchers/}{\emph{Automated researchers can mitigate well-characterized alignment failures}}, Alignment Science Blog, 2026.
+\bibitem{cover} Giovanni Sullutrone et al., \href{https://aclanthology.org/2025.findings-acl.1243/}{\emph{COVER: Context-Driven Over-Refusal Verification in LLMs}}, Findings of ACL, 2025.
+\bibitem{know} Nishanth Madhusudhan et al., \emph{Do LLMs Know When to NOT Answer? Investigating Abstention Abilities of Large Language Models}, \href{https://arxiv.org/abs/2407.16221}{\mbox{arXiv:2407.16221}} (2024).
+\bibitem{su} Jinyan Su and Claire Cardie, \emph{Knowing but Not Showing: LLMs Recognize Ambiguity but Rarely Ask Clarifying Questions}, \href{https://arxiv.org/abs/2605.25284}{\mbox{arXiv:2605.25284}} (2026).
+\bibitem{value} T. Duy Nguyen-Hien et al., \emph{Rational Clarification by Assistive Agents via Value-of-Information Reasoning}, \href{https://arxiv.org/abs/2609.37588}{\mbox{arXiv:2609.37588}} (2026).
+\bibitem{regret} Minh Ngoc Ta et al., \emph{One More Turn, Less Regret: A Regret-Based Multi-Turn Benchmark for LLMs' Clarification Policies}, \href{https://arxiv.org/abs/2607.21143}{\mbox{arXiv:2607.21143}} (2026).
+\bibitem{kona} Minji Kim, Jihyoung Jang and Hyounghun Kim, \href{https://aclanthology.org/2026.emnlp-main.1328/}{\emph{Knowing What Not to Answer: Selective Non-Compliance in Vision-Language Models}}, EMNLP, 2026.
+\bibitem{easy} Mingqian Zheng et al., \href{https://aclanthology.org/2025.findings-emnlp.630/}{\emph{Let Them Down Easy! Contextual Effects of LLM Guardrails on User Perceptions and Preferences}}, Findings of EMNLP, 2025.
+\bibitem{quotes} Jacob Menick et al., \emph{Teaching language models to support answers with verified quotes}, \href{https://arxiv.org/abs/2203.11147}{\mbox{arXiv:2203.11147}} (2022).
+\bibitem{suff} Hailey Joren et al., \emph{Sufficient Context: A New Lens on Retrieval Augmented Generation Systems}, \href{https://arxiv.org/abs/2411.06037}{\mbox{arXiv:2411.06037}} (2025).
+\bibitem{conformal} Yasin Abbasi Yadkori et al., \emph{Mitigating LLM Hallucinations via Conformal Abstention}, \href{https://arxiv.org/abs/2405.01563}{\mbox{arXiv:2405.01563}} (2024).
+\bibitem{ltt} Anastasios N. Angelopoulos et al., \emph{Learn then Test: Calibrating Predictive Algorithms to Achieve Risk Control}, \href{https://arxiv.org/abs/2110.01052}{\mbox{arXiv:2110.01052}} (2021).
+\end{thebibliography}
+\end{document}

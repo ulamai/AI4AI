@@ -1,0 +1,1245 @@
+% Standalone article. Run pdflatex twice. No external files or BibTeX are required.
+\documentclass[11pt,a4paper]{amsart}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype,booktabs,etoolbox,xcolor}
+\definecolor{ink}{RGB}{18,63,82}
+\usepackage[colorlinks=true,linkcolor=ink,citecolor=ink,urlcolor=ink,
+  pdftitle={Pretraining at Half the Budget},pdfauthor={ulam.ai},
+  pdfsubject={Pretraining efficiency, matched-compute controls and a paired experiment on web text}]{hyperref}
+\makeatletter
+% Preserve the spelling of the author entry in the AMS title block.
+\patchcmd{\@setauthors}{\MakeUppercase{\authors}}{\authors}{}{}
+\makeatother
+\newcommand{\arxiv}[1]{\href{https://arxiv.org/abs/#1}{arXiv:#1}}
+\newcommand{\repo}[1]{\href{https://github.com/#1}{\nolinkurl{#1}}}
+\urlstyle{same}
+\setlength{\emergencystretch}{1.2em}
+\raggedbottom
+\title{Pretraining at Half the Budget}
+\author{ulam.ai}
+\date{}
+
+\begin{document}
+\begin{abstract}
+Can a language model match a full training run at half the cost?
+Among fifteen published 1.3B runs, the shortest time preserving two task averages on printed scores was 130 of 260 hours, rising to 171 hours with a two-point limit on each decline.
+We propose grouping four tokens per position early in training and removing source metadata late, with a projected cost of $48.375\%$ of a 1.59B reference under explicit assumptions.
+In six paired trials with a 188,864-parameter decoder, this schedule used $39.79\%$ of the reference's estimated training matrix FLOPs.
+It scored $3.651$ bits per byte on held-out web text, compared with $3.009$ for full training and $3.327$ for ordinary training at matched matrix work.
+The pilot exceeded the $0.01$ tolerance in every pair and failed to demonstrate a twofold saving at matched quality.
+\end{abstract}
+\maketitle
+
+\section{What counts as a saving?}
+
+A team with half the usual training budget can ask two different questions. Can a new recipe recover the performance of the full run? How much does it improve on simply stopping earlier with a learning rate schedule designed for the shorter run? The first comparison tests affordability. The second tests its incremental value at the same cost. A similar ambiguity arises when a small model catches up with a large one. Would the larger model also benefit from the new data?
+
+Throughout, M, B and T denote millions, billions and trillions. We reanalyze all fifteen dense 1.3B runs in Table~3 of Li et al.~\cite{c1}. These experiments report training hours, controls at several budgets, separate interventions and individual scores under two prompting conditions. We chose further studies for their controls on selection cost, source volume, transfer to other tasks or model size. This selection cannot establish a success rate for new recipes. Sections~\ref{sec:recipe} and~\ref{sec:test} specify a large-scale test. Section~\ref{sec:pilot} reports our small-scale experiment, including 60 planned runs and 12 follow-up controls. Table~\ref{tab:pilotquality} gives the main results. The \LaTeX{} source includes a verification script after the article.
+
+Let a \emph{recipe} specify the documents, their sampling probabilities and order, the training objective, and the optimization schedule. For a fixed evaluation, let $q_{rj}$ be the score of recipe $r$ on endpoint $j$, oriented so that larger is better. A task tested with two different numbers of worked examples in the prompt supplies two endpoints. Write $b$ for a reference run and $d_{rj}=q_{rj}-q_{bj}$. For a chosen set of critical endpoints, declare tolerances $\delta_j\geq 0$ in their original units before comparing recipes. The candidate must satisfy $d_{rj}\geq-\delta_j$ on every critical endpoint. A weighted mean, with nonnegative weights summing to one, can be a further endpoint. Meeting a mean alone permits gains on one skill to offset losses on another. We use \emph{parity} only relative to the stated endpoints and tolerances. These tests cannot establish equal general intelligence.
+
+For a positive cost $C$ in one specified unit, the saving factor of a qualifying run is $C_b/C_r$. We distinguish unique source bytes, input tokens counted with repetition, positions processed by the network, floating-point operations (FLOPs), accelerator-hours and elapsed time. Masking the loss on a token can leave its forward pass intact. Combining four tokens into one input position can reduce computation while leaving the number of input tokens unchanged. Rewriting the same page many times can reduce the need for distinct sources while increasing the total work. Accelerator-hours add over devices. Elapsed time follows the critical path, so concurrent data preparation counts only to the extent that it delays completion.
+
+\newpage
+For an additive cost, let $F_r$ be the cost of preparing a reusable resource, $A_r$ the cost incurred on every run, and $k\geq1$ the number of runs that actually share it. Charge proxy training, rejected candidates, teacher inference and mixture search where they occur. If masks or rankings depend on the evolving model, their recomputation belongs in $A_r$. A twofold saving, with both pipelines charged symmetrically, requires
+\begin{equation}\label{eq:cost}
+  \frac{A_b+F_b/k}{A_r+F_r/k}\geq 2
+  \quad\Longleftrightarrow\quad
+  k(A_b-2A_r)\geq 2F_r-F_b .
+\end{equation}
+This follows by multiplying by $k$ and the positive denominator. With a ready baseline and $A_r=A_b/2$, any positive extra setup cost prevents an exact twofold saving at finite $k$. If the student costs half the baseline and preparation adds another $15\%$ of baseline cost on the first run, the achieved factor is $1/0.65=1.54$. Report the marginal cost of using public data separately from its preparation cost.
+
+This review includes 90 references and links to 74 GitHub repositories. We chose studies for a useful comparator or a reusable implementation. We retained negative results and project logs, labeling the latter separately. A project log can document a result without isolating its cause. We compare within each study because the suites differ. Some repositories implement only part of the cited method.
+
+\section{Training time under task constraints}
+
+Li et al.~\cite[Secs.~3--4 and App.~A.1]{c1} trained a dense 1.3B-parameter transformer on the Pile using 64 NVIDIA V100 accelerators. The ordinary run used sequences of length 2,048 and batches of 512 sequences. In these experiments, \emph{truncation} keeps the beginning of each sequence, whereas \emph{reshaping} splits a long sequence into shorter segments. Both increase the permitted length over time. A second curriculum ranks sequences by the sum of the negative log frequencies of their tokens and progressively admits rarer vocabulary. \emph{Routing} randomly selects positions to process within intermediate layers, passing the other positions through unchanged. The first and last layers retain the current full sequence. The reported budget adjusts for shortened inputs and skipped layer work. Equal adjusted budgets can represent different quantities of raw text.
+
+In the combined 150B run, the length limit starts at 80 and grows linearly, while the eligible fraction of examples starts at $1\%$ and grows on a square-root schedule. Both restrictions expire after 55,000 steps. The routing schedule starts with a nominal 128 retained positions per intermediate layer, capped by the available length, and ends after 100,000 steps. The authors adjust learning rate decay to the consumed budget and double the peak learning rate for the half-budget runs. This gives the 150B ordinary control its own shorter schedule. The published hours measure training on this hardware. They exclude the cost of discovering the schedule, which included comparing five curricula at full budget.
+
+For each case $r$ we subtract the authors' own full-budget control, case~1, from each of the 19 task scores under each prompting condition in Tables~6 and~7 of \cite{c1}. Case~0 in those tables is an external model and is omitted. For $s\in\{0,10\}$, let $\bar d_{rs}$ be the unweighted mean of the 19 differences with $s$ examples in the prompt. Let $L_r$ be the maximum of zero and the 38 score declines, and let $N_r$ count declines strictly greater than one percentage point. Table~\ref{tab:cases} uses the individual printed scores throughout. This avoids subtracting two rounded averages.
+
+\begin{table}[tbp]
+\caption{Training hours and changes from the 300B standard run. Budgets are in billions of adjusted tokens. The last four columns are calculated from the task scores in \cite{c1}. Changes and largest declines are in percentage points.}
+\label{tab:cases}
+\centering\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}rlrrrrrr@{}}
+\toprule
+Case & Recipe & Budget & Hours & $\bar d_{r,0}$ & $\bar d_{r,10}$ & $L_r$ & $N_r$\\
+\midrule
+1 & Standard & 300 & 260 & $0.00$ & $0.00$ & 0.0 & 0 \\
+2 & Truncate & 300 & 257 & $+0.88$ & $+0.81$ & 2.0 & 3 \\
+3 & Reshape & 300 & 248 & $+0.48$ & $+0.53$ & 1.4 & 2 \\
+4 & Rarity & 300 & 257 & $-0.22$ & $+0.51$ & 3.2 & 7 \\
+5 & Truncate + rarity & 300 & 259 & $+1.08$ & $+0.97$ & 0.7 & 0 \\
+6 & Reshape + rarity & 300 & 248 & $+0.49$ & $+0.47$ & 2.5 & 2 \\
+7 & Route & 300 & 263 & $+1.21$ & $+0.94$ & 3.0 & 3 \\
+8 & Truncate + rarity + route & 300 & 260 & $+1.25$ & $+1.17$ & 2.2 & 3 \\
+\midrule
+9 & Standard & 200 & 174 & $-0.59$ & $+0.01$ & 3.3 & 9 \\
+10 & Truncate + rarity & 200 & 171 & $+0.15$ & $+0.57$ & 1.8 & 5 \\
+11 & Route & 200 & 176 & $+0.60$ & $+0.80$ & 2.5 & 3 \\
+\midrule
+12 & Standard & 150 & 130 & $-0.50$ & $-1.28$ & 7.0 & 17 \\
+13 & Truncate + rarity & 150 & 129 & $+0.04$ & $-0.25$ & 6.0 & 11 \\
+14 & Route & 150 & 131 & $+0.22$ & $-0.43$ & 5.0 & 6 \\
+15 & Truncate + rarity + route & 150 & 130 & $+0.31$ & $+0.04$ & 6.0 & 5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Relative to case~1, the ordinary half-budget run loses 0.50 and 1.28 points on the two means. At the same 130 hours, case~15 recovers both losses. The reported means move from 42.5 to 42.8 zero-shot and stay at 44.0 ten-shot. Yet zero-shot ARC Challenge falls from 29.4 to 27.6. In ten-shot evaluation, TriviaQA loses 1.2 points, ARC Challenge 1.1, OpenBookQA 2.6 and COPA 6.0. These are all five declines exceeding one point. They are five paired comparisons on four distinct tasks. Despite the large change on COPA, the ten-shot mean gains 0.043 points using the printed cells.
+
+\newpage
+To quantify the trade-off, require that both mean changes be nonnegative and that no individual decline exceed $\delta$ points. For the reported runs, define
+\begin{equation}\label{eq:time}
+  T(\delta)=\min\{t_r:\ \bar d_{r,0}\geq0,\ \bar d_{r,10}\geq0,\ L_r\leq\delta\},
+\end{equation}
+where $t_r$ is training time in hours. Case~1 always qualifies. Discarding the rows with a negative mean, sorting the others by $L_r$, and retaining each new minimum time gives cases $1,5,3,10,15$ in that order. The respective times are $260, 259, 248, 171, 130$ hours, first attained at tolerances $0, 0.7, 1.4, 1.8, 6.0$. Every omitted row either fails a mean requirement or takes at least as long as a retained row with a weakly smaller required tolerance. At a one-point tolerance the best time saving is one hour. At two points the factor is $260/171=1.52$, achieved with curriculum alone. Requiring only the two means allows a factor of $2$. These are comparisons among completed runs. The fastest possible baseline schedule and the first time at which each run reached the target are unknown.
+
+For a rounding check, allow each printed score to vary independently by $0.05$ points in either direction, even for entries printed to more places. Raising all reference scores and lowering all candidate scores reduces every difference by $0.10$. This is the least favorable assignment. Consequently the exact worst-case test requires each printed-cell mean gain to be at least $0.10$ and $\max(0,0.10-\min_j d_{rj})\leq\delta$ for every candidate other than case~1, which compares with itself. Case~15 fails the ten-shot requirement. Case~10 still qualifies at two points and remains the fastest. Time is also reported to whole hours. If rounded to the nearest hour, the underlying ratio for cases~1 and~15 could range from $259.5/130.5\simeq1.989$ to $260.5/129.5\simeq2.012$. A precise twofold bound is unavailable. Neither check quantifies training variability.
+
+The four 150B cases test whether the score improvements add. For either mean, subtract the curriculum and routing scores from the sum of the combined and ordinary scores. This contrast would vanish under additivity. It equals $-0.44$ points zero-shot and $-0.57$ points ten-shot. The joint gain is smaller than the sum of the separate gains. The study reports one score per task and condition, so the interaction in expectation remains uncertain. Multiplying cost ratios from separate experiments would require further evidence.
+
+\newpage
+\section{Which part of the recipe saves resources?}
+
+\emph{Choosing documents and proportions.}
+MATES \cite[Tables~1--2 and Fig.~3]{c2} ranks examples by predicting how much each update will reduce loss on reference data. For a 1B model on C4 at 25B tokens, the nine-task zero-shot mean rises from 46.4 to 47.5. Work rises from $17.67$ to $19.97$ in units of $10^{19}$ FLOPs. Selection accounts for $2.30/19.97=11.5\%$ of the latter. The learning curves show an earlier match to the random baseline's score at $43.3\%$ of baseline FLOPs. This $2.31$ factor already includes selection. Group-MATES \cite[Fig.~3]{c3} instead values groups of examples on the DataComp-LM (DCLM) corpus \cite{c4}. Its score averages 22 tasks after mapping chance performance to zero and perfect accuracy to one. The reported token and total-FLOP factors are $1.75$ and $1.58$ at 412M parameters, and $1.40$ and $1.34$ at 1.4B. The studies use different corpora, selectors and metrics.
+
+DoReMi \cite[Fig.~3 and Table~5]{c5} trains a reference and a proxy model, increasing the sampling weight of domains where proxy loss exceeds reference loss. Its 8B model on the Pile reached the 200,000-step baseline's average across five one-shot generative tasks within 75,000 steps. The two 280M models used about $8\%$ of the full run's FLOPs. At a constant main-model cost per step, charging 75,000 steps and both smaller models gives an estimated cost fraction $75{,}000/200{,}000+0.08=0.455$, or a factor of about $2.20$. That leaves $4.5\%$ of baseline FLOPs for any further overhead before the twofold saving disappears.
+
+Upfront selection costs can reverse the comparison. In DsDm \cite[Tables~1--2 and App.~B.5]{c6}, proxy gradients predict the effect of training examples on a collection of target tasks. The simple means of the 15 published task scores are 38.33 for a selected 1.3B model and 38.27 for a random 1.8B model. The smaller model gains 6.1 points on NewsQA but loses 7.8 on HellaSwag. Training the two students costs approximately $2$ and $4$ in units of $10^{20}$ FLOPs. The authors estimate $1.2\times10^9$ example-level forward and backward passes on 125M-parameter models, including proxy training. Using their approximation of six FLOPs per parameter per token and 1,024 tokens per example gives a selection cost of $6(125\times10^6)(1{,}024)(1.2\times10^9)\simeq9.22\times10^{20}$ FLOPs. Against a ready random baseline, the estimated cost is $(2+9.22/k)/4$ times baseline per run. It costs about $2.80$ times as much for one run and first saves work at $k=5$. This assumes reuse without performance loss and omits auxiliary arithmetic.
+
+\emph{Conditioning and transfer.}
+MeCo \cite[Sec.~2 and Tables~1, 9 and~13]{c7} prefixes each document with its hostname for $90\%$ of training, masks the prefix loss and omits the prefix for the last $10\%$. A 1.6B model on DCLM scored 56.7 averaged over ten five-shot tasks after 160B tokens, compared with 55.7 for ordinary training at 160B and 56.7 at 240B. Social IQA fell from 54.9 in the longer run to 52.6 with MeCo. Validation perplexity was 13.3 versus 12.9, with lower values preferred. Table~9 assigns 1,536 and 2,304 H100-hours to these horizons, without separate timings by method. The main comparisons use single runs. The three ordinary continuations in Table~13 share a $90\%$ checkpoint. They cannot measure variation across independent pretraining runs.
+
+Shum et al.~\cite[Tables~1 and~12]{c8} report averages of 33.4 for PreSelect at 30B tokens and 32.6 for DCLM filtering at 90B, both at 1B parameters. Table~12 separates RACE-Middle and RACE-High. Giving the combined RACE column double weight recovers both published averages after rounding, $(239.7+27.7)/8=33.425$ and $(238.3+22.7)/8=32.625$. The missing 90B split scores prevent a direct check of this interpretation. Weighting all seven columns equally gives 34.24 and 34.04. PreSelect wins three of seven. The 30B DCLM mean is 32.20 under equal weighting. On FineWeb with AdamW \cite[Table~3]{c9}, OPUS at 30B update tokens scored 41.43 versus 39.60 for random sampling at 60B on GPT-2 Large. On GPT-2 XL the ordering reversed, with 41.01 versus 41.29.
+
+Targeted selection can trade one skill for another. Mizrahi et al.~\cite[Tables~1 and~6]{c10} trained 6.7B models on 1.4T tokens from DCLM-RefinedWeb. A filter favoring the target suite raised its mean from 64.8 to 66.5. The other suite's mean fell from 46.3 to 44.2, including a decline from 36.6 to 35.8 in world knowledge.
+
+\newpage
+\emph{Rewriting and model size.}
+Consider a small and a large model trained on each of two recipes. Write $S_0,L_0$ for the reference scores and $S_1,L_1$ for the improved scores. A team replacing an existing system cares about $S_1-L_0$. A team deciding how large to train its next model also needs $L_1-S_1$. The change in the size gap is $(L_1-S_1)-(L_0-S_0)=(L_1-L_0)-(S_1-S_0)$. Thus a small model can beat the old large model even as the size gap increases. Two sets of published results make this distinction concrete.
+
+\begin{table}[!ht]
+\caption{Model size and data quality at fixed student token count within each study. The last two columns give the gain from using the larger model on each recipe. Each row uses its own evaluation scale.}
+\label{tab:size}
+\centering\small
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+Study & Sizes & $S_0$ & $L_0$ & $S_1$ & $L_1$ & $L_0-S_0$ & $L_1-S_1$\\
+\midrule
+FinePhrase \cite{c11} & 0.5B, 6.2B & 9.59 & 13.38 & 14.30 & 18.61 & 3.79 & 4.31\\
+BeyondWeb \cite{c12} & 3B, 8B & 58.8 & 61.1 & 60.8 & 63.7 & 2.3 & 2.9\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+FinePhrase \cite[Sec.~3 and Table~21]{c11} compares FineWeb-HQ alone with a mixture in which half the tokens come from structured rewrites generated by SmolLM2-1.7B using a table prompt. The reported macro score covers twelve three-shot completion tasks in six categories. Each cell averages a crossed design of three initialization seeds and three ordering seeds. Those nine combinations share levels of both factors. They should not be treated as nine independent draws of each factor. At 21B tokens the smaller model receives about 42 tokens per parameter and the larger only 3.4. With rewrites the small model beats the old large model by 0.92 points and trails the improved one by 4.31. A common token budget leaves open the comparison at equal compute with separately optimized training horizons.
+
+BeyondWeb \cite[Sec.~3 and Table~1]{c12} mixes $60\%$ randomly sampled RedPajama text with $40\%$ synthetic text. The comparison in Table~\ref{tab:size} changes the synthetic portion from Nemotron-Synth to BeyondWeb. The source pools and filters also differ. Both sizes train for 180B tokens. The 3B model uses the Llama 3.2 architecture and the 8B model uses Llama 3.1. The study averages 14 tasks under zero- and five-shot prompting. The 3B model with BeyondWeb is 0.3 points behind the 8B reference overall, 5.6 behind on HellaSwag and 2.9 ahead on BoolQ. At fixed 8B size the authors report reaching the 180B reference mean by 66.2B tokens, a student-token factor of $2.72$. Recreating this gain depends on the source pool and generation pipeline. A useful way to limit that expense is to choose among dropping, retaining, cleaning and rewriting individual passages, as in DataOrchestra \cite{c13}. The relevant control for this decision is a uniform transformation of the same source passages, charging inference even for outputs later discarded.
+
+A more specialized intervention illustrates what it means to match a much larger model on a single capability. Ye et al.~\cite[Algorithm~2, Fig.~4 and Table~1]{c14} keep the loss on non-fact text and reweight a selected fraction of annotated answer spans in a Wikipedia corpus. At a selection fraction of $0.2$, their 110M model matches a 1.3B reference on the expected correct count over 7,135 facts. That count sums the model probabilities of generating the correct answers. For the 110M model it rises from 696.11 to 929.25 while the reported language-understanding average moves from $36.36\%$ to $36.04\%$. Training still takes 66,000 updates. The fraction $0.2$ describes the treatment of fact spans alone.
+
+\emph{Changing the work per token.}
+Patch-level training \cite[Table~1 and App.~B]{c15} groups four adjacent tokens for the first two thirds of the text and restores ordinary next-token prediction for the remainder. For a 2.7B model on 360B tokens, the six-task average rises from 53.1 to 53.5 and perplexity worsens from 7.1 to 7.2. The ideal fraction of positions processed is $(2/3)/4+1/3=1/2$. Substituting the authors' approximate early-stage throughput gain of $3.5$ on eight A100s gives a projected time fraction of $(2/3)/3.5+1/3\simeq0.524$. This is an extrapolation from throughput. Peng et al.~\cite[Tables~1 and~3]{c16} also predict the next group from pooled embeddings. Their mixture-of-experts model with 10B parameters and 1B active per token used 4,768 versus 12,311 B200 accelerator-hours and achieved training loss 2.236 versus 2.252. It read 2T versus 1.05T raw tokens. It saves a factor of $2.58$ in accelerator-hours and wins seven of eight tasks, losing 0.8 points on OpenBookQA.
+
+
+\newpage
+A FLOP reduction can even reverse sign when measured in hours. Bal et al.~\cite[App.~C.3, Table~7]{c17} timed 124M models on SlimPajama-6B-Unif with four A100s to a common validation loss of 2.60. Ordinary causal training took 5.33 hours, two selective variants took 9.91 and 11.73 hours, and the Rho-1 implementation took 17.91 hours. The authors attribute part of the overhead to inefficient sparse operations. This result is specific to the implementations tested, making a timing run on the intended hardware essential.
+
+\emph{What a training log can establish.}
+The nanochat log \cite{c18} records a drop from 166 to 121 minutes on eight H100s after switching from FineWeb-Edu to ClimbMix and reducing depth from 26 to 24. Both runs clear the same CORE threshold. This measures a useful system improvement, with no way to attribute the entire gain to the data. The modded-nanoGPT project \cite{c19} makes the target even more explicit by timing the approach to a FineWeb validation cross-entropy of 3.28. Its downloadable scripts are particularly useful for profiling throughput. An experiment optimizing that single loss still needs a separate transfer evaluation.
+
+Laghu \cite[Sec.~5.1]{c20} gives a useful accounting test. Its 152M model used groups of four tokens for the first quarter of its updates. With 76,294 steps of 524,288 positions, it processed about 40B network positions. Multiplying by $0.25(4)+0.75=1.75$ gives about 70B token reads from 52.5B training tokens, with a further 0.1B set aside. The reported pretraining expense covers 13.2 hours on eight A100s before separate context extension. On 1,695 new documents Laghu-Base had 0.919 bits per byte against SmolLM2-135M's 0.941. On five commonsense tasks the ordering reversed, 49.9 to 51.8. Laghu did not isolate grouping. We adopt its grouping fraction. Our pilot tests text prediction alone. The 1.59B proposal adds downstream tasks.
+
+\emph{How well do early results transfer?}
+DataDecide \cite{c21} reports about four in five correct pairwise corpus rankings at 1B from 150M models. In a separate study, a learning-rate change at 125M reversed the ordering of two DCLM deduplication policies on both validation loss and mean task accuracy \cite[Fig.~3]{c22}. A predictor using expert token trajectories recovered over $85\%$ of pairwise rankings across 25 corpora \cite{c23}. The quoted proxy-training cost omits the expense of producing the trajectories with a 70B model. Extrapolating validation loss from small runs \cite{c24} has a different target from predicting which model will perform best after fine-tuning. Across nine mixtures, Fan et al.~\cite{c25} find that the correlation between pretraining and fine-tuned accuracy remains below 0.3 on WiC and MultiRC at both tested scales.
+
+Leakage can be difficult to detect even when a test split is withheld. Yang et al.~\cite[Table~7]{c26} flag rephrased overlaps for 31 of 164 HumanEval items against a subset of the Stack. Detector matches alone cannot establish exposure. In a controlled fine-tuning study, related examples affected scores even on unseen items from the same benchmark \cite{c27}. A comparison of 20 mitigation strategies across ten models found no universally effective fix \cite{c28}. The proposed 1.59B protocol reserves task families for confirmation and groups known derivatives with their sources before splitting the corpus.
+
+A practical audit can start with the run data and \nolinkurl{scaling_explorer.ipynb} in \cite{c24}. Select a training horizon using only the early losses and ask how often the resulting ranking holds at the final checkpoint. Hold out entire corpora when fitting any mapping from losses to downstream scores. The \nolinkurl{proxy-metrics} implementation \cite{c23} separates \nolinkurl{get_expert_trajectories.py} from \nolinkurl{score_proxy_metric.py}. Timing the second script alone would implicitly treat expert completions as free. For contamination inspection, the entry point \nolinkurl{main.py} of \nolinkurl{llm-decontaminator} \cite{c26} accepts training and evaluation inputs. Retain the matched document and the nearest evaluation item for each flag so that a reviewer can check the detector's reasoning. Keep all such pairs outside any tuning process.
+
+\newpage
+\section{Evidence for choosing the data}
+
+\emph{Which text should be in the control?}
+It is easier to show a gain against a random crawl than against an already filtered training set. A useful comparison in FineWeb \cite[Figs.~10--12]{c29} holds both scale and horizon at 1.71B parameters and 350B tokens. Selecting educational material raises MMLU from 33 to 37 and ARC from 46 to 57, while the broader corpus has lower perplexity on general web text. The 1.7B SmolLM2 study \cite[Table~1]{c30} tests whether this advantage persists against DCLM at 350B tokens. MMLU favors FineWeb-Edu, 37.5 to 35.5, while HellaSwag favors DCLM, 62.3 to 60.1. A blend with $60\%$ FineWeb-Edu and $40\%$ DCLM scores 37.0 and 62.2, respectively. We choose DCLM as the primary control because it provides a direct comparison with metadata conditioning and retains source URLs. The blend is a useful challenger when both sources are available.
+
+\begin{table}[!ht]
+\caption{Why the method of sampling matters. All runs use 1.3B models. The papers share ten-task accuracy baselines. Compare perplexities only within blocks, using QuRating validation and DataMan test scores \cite{c31,c32}.}
+\label{tab:filter}
+\centering\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Sampling rule & Tokens (B) & Accuracy & Perplexity\\
+\midrule
+QuRating, uniform & 30 & 44.9 & 8.96\\
+QuRating, uniform & 45 & 46.8 & 8.46\\
+QuRating, educational top fraction & 30 & 46.7 & 10.59\\
+QuRating, educational soft sampling & 30 & 46.7 & 8.91\\
+\midrule
+DataMan, uniform & 30 & 44.9 & 10.75\\
+DataMan, uniform & 45 & 46.8 & 10.14\\
+DataMan, score 4 & 30 & 47.9 & 10.22\\
+DataMan, score 5 & 30 & 49.1 & 10.50\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+QuRating \cite[Table~1]{c31} learns from pairwise judgments. Standardizing the document scores to unit variance and sampling without replacement with weights proportional to $\exp(s/2)$ preserves the task mean of hard selection with appreciably better perplexity. DataMan \cite[Table~1]{c32} samples documents rated exactly 4 or exactly 5. Selecting class 5 improves accuracy but raises perplexity. A separate WebOrganizer experiment \cite[Table~1]{c33} reweights combinations of topic and format on FineWeb-Edu. At 1B parameters and 29B tokens, the nine-task mean moves from 54.2 to 56.2. HellaSwag rises 6.5 points and MMLU falls 0.1. Both informed the search. Excluding them, we find the mean over the seven remaining tasks rises from 56.84 to 58.44. Six improve and WinoGrande falls 0.6 points.
+
+The efficiency of filtering depends on the available supply. For four high-resource languages, the FineWeb2-HQ authors \cite[Fig.~2]{c34} report reaching a 119B-token reference near 20B on a language-specific MMLU or CMMLU curve. This is one evaluation per language. In a contrasting 670M-token Common Crawl experiment \cite{c35}, sufficiently long training with models of at least 330M parameters favored the broad corpus over each of five filtered subsets on average validation loss. Once filtering forces repeated exposure, the rejected tail can be more valuable than another pass through the retained head. Our proposed run uses one pass and monitors the volume of surviving text explicitly.
+
+For a low-cost comparison, attach scores once using \nolinkurl{qurater_annotate.py}, then run \nolinkurl{select_subset.py} \cite{c31} on that same scored pool with hard and soft sampling. Match the budget in tokens and record the mass of each source before and after selection. This design reuses judgments across policies and identifies the additional cost of changing the sampling rule.
+
+\newpage
+\emph{What should be discarded or repeated?}
+Deduplication addresses a different problem from scoring document quality. Lee et al.~\cite[Sec.~5.3]{c36} found approximate training duplicates for $4.6\%$ of C4 validation examples. Their exact-substring implementation can identify copied passages even when surrounding text changes. Embedding-based selection goes further by removing semantically similar documents, but its cost can be material. For D4 at 6.7B parameters \cite[Sec.~4.3]{c37}, embedding 400B tokens costs 888 A100-hours against a gross estimated saving of 4,300 A100-hours at matched perplexity. The net is 3,412 accelerator-hours before about a day of work on 96 CPU cores. The linked SemDeDup repository covers the semantic deduplication component. A faithful comparison must also implement the subsequent diversification step.
+
+With DiSF \cite[Fig.~6]{c38}, the reported amounts of training needed to reach a 50B-token control's commonsense mean are about 27B, 36B and 40B tokens as size increases from 120M to 560M and 1.1B. The selected $1.5\%$ of SlimPajama files contain about 9B tokens, so the 40B run makes about 4.4 passes. Its training-token factor is only $1.25$. DATAMASK \cite[Table~2]{c39} learns which examples to keep jointly. At 300B tokens a 7B mixture-of-experts model averages 52.6 over twelve tests versus 52.2 on FineWeb-DCLM and 50.7 on FineWeb. Its large saving in selection time compares against greedy search. Feature computation and subsequent training have their own costs. For a simpler baseline, DSIR \cite{c40} uses importance resampling. Selecting 100M documents took 4.5 hours on one 96-core node. Its continued-training experiments used an encoder, which limits transfer to causal decoders.
+
+The acceptable number of passes depends on what is repeated and how. At 4.2B parameters and 84B training tokens, Muennighoff et al.~\cite[Fig.~6]{c41} report no significant change in their downstream aggregate through about four passes over 21B distinct tokens. This observation leaves the number of updates fixed and does not establish a noninferiority margin. Chai and Xiong \cite[Fig.~9]{c42} hold exposure counts fixed and find that immediately repeating shards can increase loss by as much as 0.46 bits per byte relative to spacing the repeats. When a scarce German component is mixed with abundant English, some target-loss optima occur at 15--20 passes over just that component \cite{c43}. Lovelace et al.~\cite[Sec.~6]{c44} find that raising weight decay from 0.1 to 1.0 reduces a fitted overfitting coefficient by about $70\%$ while worsening single-pass loss. A repeat limit inferred from any one of these experiments would be inappropriate for the others.
+
+The practical implication is to record, for each source, how many distinct bytes entered the pool, how many survived the filters, and how often the sampler revisited them. Keep document identifiers through tokenization and packing. In a finite-pool experiment, compare against reshuffled complete passes before attributing an improvement to synthesis or scoring. The one-hour Slowrun track \cite{c45} illustrates the importance of this control. With the same 100M-token source cap, a change to per-epoch shuffling took validation loss from 3.402 to 3.376 in two runs of about 47 minutes. This is a project record with no estimate of seed variation.
+
+For a replication on a smaller pool, first use the suffix-array builder \nolinkurl{scripts/make_suffix_array.py} \cite{c36} to measure repeated substrings. Report separately how many whole documents disappear under the shingle rule in Section~\ref{sec:recipe}. Apply \nolinkurl{HashedNgramDSIR} \cite{c40} as a lexical control using a development corpus disjoint from the final tasks. Compare with the feature extraction and dominance scoring scripts \nolinkurl{extract_feature.py} and \nolinkurl{dominance_score.py} in DiSF \cite{c38}. Fit a repeated-data baseline using the run table and \nolinkurl{allocate.py} supplied by Lovelace et al.~\cite{c44}. Refit the coefficients on development runs if the domain, optimizer or scale changes. Check the resulting budget estimate experimentally.
+
+\newpage
+\emph{When is a mixture search worth paying for?}
+If several runs will use a blend, how much is it worth spending to select it? RegMix \cite[footnotes 2--3 and Table~9]{c46} fits a response surface using 512 small models trained for 1B tokens apiece. Its prediction led the 64 tested mixtures at 1B parameters and 25B tokens. With the paper's rounded non-embedding sizes $N$ and the $6ND$ approximation for $D$ positions, the proxy fits cost $512(10^6)/(25\cdot10^9)=2.048\%$ of one target run. The vocabulary projection can dominate a tiny model. Counting one dense projection per position at both sizes changes this ratio to $512(10^6+50{,}432\cdot256)/[25(10^9+50{,}432\cdot2{,}048)]\simeq25.82\%$. This sensitivity calculation excludes attention and validation. Neither estimate measures elapsed time. The 64 target runs corroborate the ranking and need not be repeated to reuse the chosen mixture.
+
+\begin{table}[!ht]
+\caption{Different ways to lower the cost of choosing a mixture. The quantities in the last column refer to mixture selection or its prediction quality.}
+\label{tab:search}
+\centering\small
+\begin{tabular}{@{}p{.17\linewidth}p{.32\linewidth}p{.43\linewidth}@{}}
+\toprule
+Method & Reused information & Reported result and limitation\\
+\midrule
+Olmix \cite{c47} & Previous weights as the domain list changes & Full reuse used 216 versus 832 proxy runs across five updates, retaining $95\%$ of the gain.\\[3pt]
+FastMix \cite{c48} & Feedback from validation in a single proxy run & The reported search took 1.3 GPU-hours in the tested setup. The final model still needs training.\\[3pt]
+DeMix \cite{c49} & Merged domain checkpoints & Rank correlation was 0.81 versus 0.82 at 211B versus 1,344B token equivalents. For one general-domain top quartile it was zero.\\[3pt]
+TReX \cite{c50} & Tokenizer compression across candidate blends & Up to $12\%$ better compression. Retokenize the test stream or report bits per byte.\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:search} explains why the top-ranked mixtures need confirmation even when overall rank correlation is high. A second Olmix result makes a different comparison. Partial reuse took 272 proxy runs and its best seed reached a natural-mixture baseline's final bits per byte after about 20,000 versus 61,000 target steps \cite[Figs.~10--11]{c47}. Combining the best seed's step ratio with the full-reuse search saving would join two distinct experiments.
+
+DOGE \cite{c51} transfers domain weights learned with a proxy, using gradient agreement with a validation direction. AutoScale \cite{c55} extrapolates weights across scales. Online methods change the sampling distribution during training. GRAPE emphasizes targets with slow relative progress and reports roughly $40\%$ fewer tokens to match uniform sampling on six reasoning tasks at 0.7B parameters using feedback from the target validation sets \cite[Fig.~1]{c52}. On the Pile, online data mixing reaches a DoReMi control's mean validation perplexity in $19\%$ fewer iterations \cite{c53}. Adaptive Data Optimization \cite{c54} reports under $0.4\%$ wall-time overhead and 59.0 versus 58.5 zero-shot accuracy at 1.3B, with three of seven tasks worse. Mixtera \cite{c56} implements changing mixtures in the data loader. We would first log source weights, time spent waiting for input and out-of-target accuracy. The proposed primary run fixes the order, making these methods separately testable alternatives.
+
+A reproducible search can be archived as one vector of mixture weights and one vector of scores per proxy run. Olmix \cite{c47} reads these from \nolinkurl{ratios.csv} and \nolinkurl{metrics.csv}. Reserve a random set of mixtures before fitting. Compare prediction error over all reserved mixtures with the loss from choosing the predicted winner instead of the best observed reserved mixture. The second quantity puts a poor ranking among nearly equivalent candidates in perspective. Also report the number of failed trials and the cost of obtaining the scores.
+
+\newpage
+\emph{Which transformations justify a second model?}
+At 8B parameters and 1T tokens, the Nemotron-CC comparison \cite[Table~5]{c57} replaces the web portion of a mixture, keeping the other $27\%$ unchanged. Its high-quality subset gains 5.6 points on MMLU and 3.1 on a ten-task mean over the DCLM alternative. This establishes that the choice of web pipeline can matter well beyond small pilot runs. The released Curator toolkit supplies processing components. Rebuilding the exact pipeline also requires its source data, classifiers and selection rules.
+
+An economical sequence of tests would separate extraction, repair and generation. ReScraper \cite{c58} uses a 0.6B model to extract content and produce edits, with a deterministic executor copying material that remains unchanged. It reports relative DCLM Core gains of $3.8$--$4.7\%$ over the strongest tested alternative at three model sizes. ProX \cite[Fig.~6]{c59} converts text refinement into program execution. Its ten-task mean improves from 50.0 to 51.7 on DCLM and from 50.1 to 51.0 on FineWeb-Edu. RePro \cite[Table~2]{c60} trains a rewriter to balance fidelity and quality. On DCLM-RefinedWeb, mixing rewrites with originals produces relative gains of $3.7$--$14.5\%$ across 400M to 2.8B models. In REWIRE \cite[Table~1]{c61}, mixes that recycle low-scoring material improve the centered score by 1.0, 1.3 and 2.5 points at 1B, 3B and 7B. At 7B, training still uses 138B tokens. Adding 34.5B rewritten tokens to a 34.5B pool halves average passes from four to two. The 69B raw control scores 0.425 versus 0.445 for the mixed pool. Rewrites alone trail raw text where tested. In a replication, evaluate fidelity on held-out source passages and count teacher calls on rejected examples. A higher score at equal student tokens would justify a costed follow-up.
+
+Generation is particularly attractive when original sources are scarce. With 32 generations per document, estimated source-efficiency factors for separate rewrites, stitched rewrites and rationale-extended documents were $1.48$, $1.64$ and $1.80$ \cite[Fig.~1]{c62}. The accompanying Marin link is an experiment record. EntiGraph \cite[Secs.~4--5]{c63} expands about 1.3M source tokens into 455M synthetic tokens for continued training. It recovers roughly $80\%$ of the gain in question answering from giving the model the original documents at inference. The source expansion is about $350$-fold. This can be worthwhile if repeated access to the documents at inference is expensive, but it does not support a pretraining compute multiplier.
+
+Specialized data should be costed against the stage it changes. MASS \cite{c64} reports 58.4 versus 53.6 on nine mathematics tests when continuing Mistral-7B for 9.6B tokens using 4.8B distinct selected tokens. OpenCoder's 100B-token annealing mix \cite[Table~3]{c65} devotes 83.94B to RefineCode, 12.44B to algorithms, 2.71B to snippets and 0.91B to textbooks. Instruction Pre-Training \cite[Table~3]{c66} trains separate 8B continuations. Against a base 70B model, the finance continuation scores 74.7 versus 71.9 and the biomedical continuation 61.3 versus 63.9. Skill-It \cite[Fig.~7]{c67} obtains a gain with 1B versus 3B additional tokens after 1T tokens of prior training. The threefold ratio on the added stage becomes $1003/1001$ when prior training is counted.
+
+The repositories suggest a direct way to compare these transformations. Starting from the same raw pages, preserve the edit programs and the inputs to \nolinkurl{lib/rescraper_ops.py} in ReScraper \cite{c58}. Record how much of each output is copied from the original. For a full rewrite, log both accepted and rejected outputs of RePro's \nolinkurl{scripts/infer.sh} \cite{c60}. For a generation-heavy comparison, log calls made by \nolinkurl{data/entigraph.py} and the count after \nolinkurl{data/tokenize_entigraph.py} \cite{c63}. Assign source pages to splits before any transformation. Compare at a fixed student-token budget first, then at fixed total generation and training cost. Include a repeated-original control. Otherwise the benefit of a second encounter with a fact can be mistaken for a benefit of the new wording.
+
+\newpage
+\emph{Can a synthetic start replace language training?}
+Results turn on how much language training follows and what the control does with the same compute. With a 1B Pythia model, a formal sequence curriculum based on shuffled bracket languages reaches a C4 loss target in 1.10B total tokens against 1.63B \cite[discussion of Fig.~6]{c68}. The LAD-PPT comparison \cite[Table~1]{c69} gives two formal generators the same 500-step start. Both reach 0.764 on the BLiMP linguistic evaluation despite different mean efficiency estimates. The reported variation makes a confident ranking difficult. A neural cellular automaton warm-up of 164M tokens yields up to $1.6$ times faster convergence on math and code loss in Lee et al.~\cite{c70}. A recurrent generator saves up to $49\%$ of subsequent natural-text tokens at $15\%$ noise in another study \cite{c71}. A clean-text control and the cost of the 65M-token initial stage are essential to interpreting that result.
+
+With 2.1M procedural tokens, the C4 and CodeParrot perplexity targets in \cite[Fig.~5]{c72} require $55\%$ and $67\%$ of the usual subsequent text budgets. With 10.4M procedural tokens the DeepMind-Math comparison requires $86\%$ to match problem accuracy. At 3B parameters on Marin, Yamaguchi et al.~\cite[Sec.~6 and Table~15]{c73} report a mean of 62.3 after roughly 1.05B artificial and 63B natural tokens, versus 62.0 after 84B natural tokens alone. The implied token ratio is $84/64.05\simeq1.31$ at these checkpoints. The first matching step remains unknown. Stern et al.~\cite{c74} find no compute-matched advantage in their settings, including an 881M model trained for 50B tokens, and report sensitivity to initialization. Dini et al.~\cite{c75} find no consistent overall benefit from reordering alone. Our design leaves the post-filter data pool fixed across phases.
+
+\emph{What do the small-model results establish?}
+MiniPLM \cite[Fig.~1 and Table~1]{c76} uses offline likelihood differences to select training data. A 500M student reaches an online-distillation baseline at about $1/2.2$ of its training FLOPs. The comparison excludes offline scoring. Under a 10M-word constraint, the Baby Llama student \cite[Table~1]{c77} improves from 74.1 to 93.1 on irregular forms while declining from 57.3 to 51.2 on island effects, a test of syntactic constraints. BabySteps \cite[Table~5]{c78} improves all seven reported categories under a 100M-word cap, with an average of 56.18 against 52.79. Its optimizer and architecture differ from those of the baseline.
+
+Cross-system comparisons require particular care. Olmicro 2.7B at 5.27T tokens and SmolLM3 3B at 11.2T score 56.6 and 56.9 across five clusters, respectively \cite[Table~16]{c79}. The smaller model trails by 4.7 points in mathematics and 4.3 in code. CloverLM-4B \cite[Table~1]{c80} scores 69.6 to OPT-175B's 69.0 on four tasks and trails by 6.6 points on HellaSwag. The project flags possible contamination and scoring differences. Tokenizers, architectures, numerical precision and evaluations all change across systems. We keep those factors fixed in the confirmatory test.
+
+\emph{Which changes survive deployment?}
+SuperBPE \cite[Tables~1--2]{c81} learns merges across whitespace after learning subwords. At 8B parameters with fixed vocabulary size and training FLOPs the authors report a four-point mean gain across 30 tasks. For the 180k transition, Table 2 gives 4.46 versus 6.09 bytes per token, hence $26.8\%$ fewer tokens per byte. Its 3.75 versus 2.65 billion inference FLOPs per byte imply a $29.3\%$ reduction. We distinguish these quantities because the paper also summarizes the saving as $27\%$. The repository's \nolinkurl{train_tokenizer.py} and \nolinkurl{encode.py} allow a held-out check of tokens per byte. These tokenizer changes persist at inference. The grouping below ends during training.
+
+Another choice is to retain ordered inputs and enrich the target. Gloeckle et al.~\cite[Table~S7]{c82} use separate heads for successive tokens. At 13B parameters HumanEval pass@1 rises from 14.1 to 15.8, a $12\%$ relative gain. Future summary prediction \cite{c83} adds a head to predict a compact representation of later text. Token order prediction \cite{c84} ranks forthcoming tokens by proximity with a single additional projection. Its repository provides both simple and fused implementations of the ranking loss, with separate \href{https://github.com/zaydzuhri/flame/tree/token-order-prediction}{training} and \href{https://github.com/zaydzuhri/flash-linear-attention/tree/token-order-prediction}{architecture} branches. These designs can improve supervision per step. They also retain the original input length, so their costs cannot be inferred from a reduction in processed positions.
+
+
+\newpage
+\section{A pretraining recipe targeting twice the compute efficiency}
+\label{sec:recipe}
+
+We propose training a dense English base model from scratch for at most half the FLOPs of a specified full run at the same model size, subject to Section~\ref{sec:test}. Early updates pool adjacent tokens. Later updates restore their order and finally remove the source cue. The post-filter pool remains fixed without domain reweighting, synthesis or teacher scoring. We test a reduced version in Section~\ref{sec:pilot}. The 1.59B design remains untested.
+
+\emph{Model and corpus.}
+Use 24 decoder blocks of width 2,048, 16 query heads, four key/value heads of width 128, rotary positions with base 500,000, pre-layer RMS normalization with $\epsilon=10^{-5}$ and a gated SiLU feedforward layer of width 5,504. Use the Llama 3 tokenizer with 128,256 entries and separate input and output matrices. With no biases, two normalization vectors per block and a final normalization, this specifies 1,588,692,992 trainable parameters. Depth and width follow MeCo \cite[Tables~6--7]{c7}. Its \href{https://huggingface.co/PrincetonPLI/MeCo-1.6B-DCLM-160B/blob/main/config.json}{released model} uses eight key/value heads. Our choice of four changes the parameter count and limits direct transfer of its results. All arms use that configuration, including zero dropout, bfloat16 matrix operations and FP32 optimizer state.
+
+Start from the \href{https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0}{DCLM-Baseline 1.0 release} \cite{c4}. Freeze the revision, shard checksums, hash functions, seeds and tokenizer. For deduplication collapse whitespace without altering the training text. Merge exact matches. For records with at least five words, form sets of contiguous five-word sequences. Propose a pair if any of 32 bands of four MinHash values match, then merge if the intersection covers at least $80\%$ of the union. This screen can miss pairs. Use connected components and retain the member with the lowest stable ID. A fixed ID is the pair of shard name and row number in the frozen release. Remove components matching evaluation questions or their derivatives as specified below. Assign each remaining component by fixed hash to development, sealed evaluation or training with proportions $0.5\%,0.5\%,99\%$. In each held-out split use the first 10,000 representatives by independent hash for text scoring. Rank the training representatives by a hash keyed by the order seed, breaking ties by ID. Sample without replacement. Paired arms share this order before packing. Log emitted span IDs, since packing can change their order. Stop if the pool cannot supply the reference.
+
+\emph{Packing.}
+For each document, extract the lowercase hostname alone, excluding the path, query and port. Use the literal string \texttt{URL:} followed by one space, the host and two newlines. Omit the prefix if parsing fails or it exceeds 32 tokens. Encode the prefix and body separately without automatic special tokens. Split long bodies into consecutive spans of at most 8,158 tokens. Frame each with token 128000, optional prefix, body and token 128001. Round each record up to a multiple of four with right padding. In windows of 4,096 records, assign each in order to the first row of 8,192 slots with room, opening new rows as needed. Emit rows in creation order, padding unused slots. Reset positions at record boundaries and block cross-record attention. Exclude padding, the prefix and the beginning marker as prediction targets. Set all-padding states to zero and skip those rows in attention and loss, avoiding empty means and fully masked softmaxes. Count all occupied and padded slots in the input budget. Report payload tokens separately, excluding framing, metadata and padding.
+
+Ding et al.~\cite{c85} motivate preserving intact documents by showing gains from length-aware best-fit packing. We use a first-fit variant with a fixed traversal order. Neither the published quality gain nor the packing efficiency is assumed to transfer. In-Context Pretraining \cite{c86} places related documents together by traversing a similarity graph. SPLiCe \cite{c87} uses retrieval for the same purpose and reports better long-context behavior. Our mask prevents such links. MeCo \cite[Table~12]{c7} also blocks cross-document attention in the main comparisons, so we attribute no incremental saving to this mask. If multi-document reasoning is essential, test that choice separately by crossing random versus related packing with blocked versus open cross-document attention and charging the retrieval cost. The present design targets performance within one record.
+
+\newpage
+\emph{Training schedule.}
+Each optimizer step has $P=512\cdot8{,}192=4{,}194{,}304$ network positions, including padding. The reference uses 57,600 ordinary steps without prefixes. It therefore consumes 241.592B slots. The proposed run uses 24,000 steps. Its first 6,000 steps take 2,048 rows per step, each reduced to 2,048 positions by grouping. Thereafter use 512 ordinary rows per step. The final 4,200 steps give a metadata-free cooldown equal to $10\%$ of raw slots and $17.5\%$ of updates. MeCo uses $10\%$ of updates. Its $10$--$20\%$ cooldown results \cite[Table~14]{c7} motivate testing this range.
+
+\begin{table}[!ht]
+\caption{Prespecified schedule. Slots and positions are billions, rounded here only. The reference and the three-stage run are alternatives.}
+\label{tab:recipe}
+\centering\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Phase & Updates & Host & Group size & Input slots & Positions\\
+\midrule
+I. Grouped prediction & 6,000 & Yes & 4 & 100.663 & 25.166\\
+II. Next token & 13,800 & Yes & 1 & 57.881 & 57.881\\
+III. Cooldown & 4,200 & No & 1 & 17.616 & 17.616\\
+\midrule
+Candidate total & 24,000 & & & 176.161 & 100.663\\
+Reference & 57,600 & No & 1 & 241.592 & 241.592\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In phase~I take the mean of the nonpadding embeddings in each group of four adjacent tokens before the first block. Use consecutive group indices from zero for rotary positions inside a record. Each state predicts one vocabulary distribution for the \emph{next} group in the same record. For eligible target indices $S$ in that group the loss is $-\sum_{j\in S}\ln p(x_j)$. Sum across the batch and divide by the total number of eligible targets. Repeated tokens contribute repeatedly. Compute the log normalizer once per position and gather the target entries. Do not materialize four vocabulary projections. A record's first group has no predecessor, so it supplies context only. For $m$ prefix tokens and a body of length $L$, it leaves $\min\{L,\max(0,3-m)\}$ body tokens unscored because the beginning marker occupies one slot. Count these losses separately from text exposure. At phase~II restore ordinary next-token prediction. Retain all weights including both vocabulary matrices, with no added heads. Check with toy records that permuting a group's contents preserves its representation, that perturbing the next group cannot change its predicting logits and that changing an unrelated document affects neither.
+
+Use AdamW with $(\beta_1,\beta_2)=(0.9,0.95)$, $\epsilon=10^{-8}$, weight decay $0.033$ on matrices, and gradient norm clipping at one. Initialize matrices with independent centered normals of standard deviation $0.02$, scaling residual output projections by $1/\sqrt{48}$. Initialize normalization gains at one. Warm up linearly over $5\%$ of the arm's steps to $0.003$, then decay by cosine to $0.0003$ at the final update. Carry the optimizer and scheduler across both transitions. PatchTrain \cite[Sec.~3.1 and Apps.~B, D]{c15} resets the optimizer and holds raw batch size fixed. We quadruple the early raw batch. PatchTrain uses Llama~2 tokenization and tests Llama~3 tokenization at 370M. Neither its throughput nor its accuracy transfers automatically. The first transition can change the gradient distribution sharply, so log loss, gradient norms and skipped updates on both sides.
+
+A minimal check of the target shift uses a record with three full groups $A,B,C$. The states after $A$ and $B$ predict $B$ and $C$ respectively. The state after $C$ has no target, even if a different document follows in the row. For logits $z$ and token counts $n_v$ among the $n$ eligible labels of a group, the gradient of its unnormalized loss with respect to $z_v$ is $n\,\mathrm{softmax}(z)_v-n_v$. This follows by differentiating $n\ln\sum_w e^{z_w}-\sum_w n_wz_w$. It also checks repeated labels, partially masked groups and the zero contribution of a group with $n=0$. Use summed gradients divided by the global eligible count. If the distributed reducer averages gradients, multiply each worker's local loss sum by the worker count divided by this global count. Accumulate over all microbatches and clip once. Stop on an empty global target set.
+
+\newpage
+\emph{Why these step counts?}
+We derive the schedule for a constrained design problem. Its objective is to minimize a conservative estimate of training work subject to a text exposure floor and a limit on how long within-group order can be lost. Neither constraint is a law of learning. MeCo reached its reported ten-task target at a nominal 160B-token horizon. Metadata and framing can consume slots. Requiring 160B \emph{body} tokens is our engineering choice. This floor counts exposure, including the unscored body tokens just described. It does not ensure 160B supervised targets. Laghu's first-quarter grouping \cite{c20} and the loss of within-group order \cite[Sec.~3.7]{c15} motivate limiting grouping to a quarter of updates. The proposed $91\%$ payload occupancy is a minimum to verify on the actual packed stream. It must not be assumed from the tokenizer.
+
+Let $g$ and $u$ count grouped and ordinary updates, with each count divisible by 100. Let $R=4g+u$ denote input volume in units of $P$ raw slots. At the minimum occupancy, the floor requires $R\geq160\cdot10^9/(0.91P)=41{,}919.75\ldots$, hence $R\geq42{,}000$ on this grid. The constraint $g/(g+u)\leq1/4$ implies $u\geq3g$ and $g\leq R/7$. For planning, allow a grouped step to cost 1.20 ordinary reference steps and an ordinary candidate step to cost 1.02. These limits are assumptions for the 1.59B model. With the same decoder and a shared output projection, grouping leaves the number of hidden states unchanged per update. It adds embedding reductions and label gathers. This motivates testing a modest overhead while setting an explicit rejection threshold. The planning objective in reference-step units satisfies
+\begin{equation}\label{eq:opt}
+  1.20g+1.02u=1.02R-2.88g
+  \ \geq\ (1.02-2.88/7)R\ \geq\ 25{,}560 .
+\end{equation}
+Equality requires $R=42{,}000$ and $g=R/7$. Thus $g=6{,}000$ and $u=18{,}000$ uniquely minimize the planned cost under the stated constraints. At $91\%$ occupancy, this supplies 160.306B body tokens. The exact exposure threshold is $160\cdot10^9/(42{,}000P)\simeq90.83\%$. The proposed $91\%$ rule is slightly stricter. Repacking or adding updates requires a fresh cost calculation. This proof minimizes the stated training bound on the grid, treating setup as fixed. It implies neither optimal true cost nor accuracy.
+
+\emph{What must be measured?}
+Define $B$ as the reference's measured training FLOPs and $b=B/57{,}600$. Count one multiply-add as two operations. Include forward and backward kernels, attention, the output projection, optimizer steps, activation recomputation, and padding actually processed. Keep a clean reference denominator by counting each required update once. Charge retries to the candidate and report actual retries for both systems separately. Obtain counts from logged operator shapes and validate the fused kernels against profiler traces. For a rough dimensional check only, $6ND$ with the parameter count above and $D=57{,}600P$ gives $2.30\times10^{21}$ FLOPs. Attention costs, embedding lookups and recomputation make this approximation unsuitable for accepting the claim.
+
+A more specific check concerns the vocabulary projection. At width $d=2{,}048$ and vocabulary $V=128{,}256$, the matrices applied to every hidden state contain $W=24(2d^2+2d\cdot512+3d\cdot5{,}504)+dV=1{,}325{,}924{,}352$ entries. Each entry accounts for a multiply-add in the forward pass and one in each of two derivatives. Under full dense evaluation these products cost $6W$ operations per position. Computing four separate projections would increase this part of the cost by $3dV/W=59.4\%$. A shared projection avoids that increase. The mean of four embeddings takes three additions and one scale per coordinate, or $4d$ forward operations for an unpadded group. Even though $4d/(6W)$ is about one part in a million, moving four times the input, scattering gradients and handling different sequence lengths can still dominate the time difference. This calculation justifies the implementation choice. The complete kernel costs remain to be measured.
+
+\newpage
+Let $c_g,c_u$ be the average cost of a grouped and an ordinary candidate step in units of $b$, pooling phases~II and~III by update count. Include any candidate retries in these averages. Let $s$ be additional work divided by $B$. The budget starts at the public DCLM files. Charge local processing, screening, conversion, profiling and any search used to select the implementation in full to the candidate. Do not double-count work in the step traces. Use only reference training in the denominator. This estimates the cost of building one model from a fixed recipe. Exclude the upstream public crawl and independent scientific comparisons. Report actual costs of both pipelines and the entire study separately.
+\begin{equation}\label{eq:ratio}
+  \rho=\frac{C_{\rm candidate}}{B}
+  =\frac{6{,}000c_g+18{,}000c_u}{57{,}600}+s
+  =\frac{5}{48}c_g+\frac{5}{16}c_u+s .
+\end{equation}
+At the proposed limits $c_g=1.20$, $c_u=1.02$ and $s=0.04$, the cost fraction is $0.48375$. Its reciprocal is $2.067$. The $0.01625B$ remaining before the half-budget boundary is a small reserve. If $c_u=1.02$ and $s=0.04$, the largest permissible $c_g$ is $1.356$. If both step limits hold at equality, preparation may consume at most $5.625\%$ of $B$. The factor also depends on the reference horizon. At fixed absolute cost the candidate uses the equivalent of 27,864 reference steps. A reference reaching the same quality in fewer than 55,728 such steps would invalidate a twofold claim against that shorter reference. For example, 50,000 steps would give only $1.79$ times the efficiency. Report the full reference curve to expose this sensitivity.
+
+\begin{table}[!ht]
+\caption{Sensitivity to assumed overhead. The entries are scenarios computed from \eqref{eq:ratio}. Passing this table's cost test alone cannot establish equal quality.}
+\label{tab:sens}
+\centering\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Scenario & $c_g$ & $c_u$ & $s$ & Cost fraction & Factor\\
+\midrule
+Position count only & 1.000 & 1.00 & 0.00 & 0.41667 & 2.40\\
+Planning limits & 1.200 & 1.02 & 0.04 & 0.48375 & 2.07\\
+Break-even for $2\times$ & 1.356 & 1.02 & 0.04 & 0.50000 & 2.00\\
+Group overhead too high & 1.500 & 1.02 & 0.04 & 0.51500 & 1.94\\
+Preparation too expensive & 1.200 & 1.02 & 0.08 & 0.52375 & 1.91\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+FLOPs omit integer and storage work. Record CPU core-hours, bytes transferred, accelerator-hours by device, peak memory and start-to-finish elapsed time including input stalls. To test a time claim, measure the coefficients in units of time on matched hardware and include nonoverlapping preparation on the critical path. The ratio of raw slots is only $57{,}600/42{,}000=1.37$. The raw input budget shrinks by $27.1\%$. Neither the raw-token count nor elapsed time is predicted to halve by the FLOP calculation.
+
+Profile the reference and all three candidate phases on identical machines at production parallelism and batch size. Use three independently packed trials per mode with 50 warm-up and 100 measured updates each. Count every profiled update, even the reference sample, against preparation. At per-mode ratios $1,1.20,1.02,1.02$, the trials cost $3(50+100)(1+1.20+1.02+1.02)/57{,}600=3.3125\%$ of $B$. Only $0.6875\%$ remains for other preparation under the $4\%$ allowance. Four 250-step profiles repeated three times would use $5.52\%$ by themselves. Count extra probes and transitions explicitly. Reject an unaffordable implementation before confirmation and decide the claim from the complete runs.
+
+Even the unused compute cannot compensate for arbitrary padding. At $s=0.04$ the training allowance is 26,496 reference steps. Equation~\eqref{eq:opt} implies $R\leq43{,}538.03$ at the planned step costs. On the grid, $R=43{,}500$ requires at least $1.02(43{,}500)-2.88(6{,}200)=26{,}514$ since $g\leq R/7$. The next value, $R=43{,}400$, is attainable with $g=6{,}200$ and $u=18{,}600$ at cost 26,412. Consequently below $160\cdot10^9/(43{,}400P)\simeq87.90\%$ occupancy, even a redesigned schedule on this grid cannot guarantee 160B body tokens at the assumed costs. The primary schedule remains fixed.
+
+\newpage
+\emph{How much prediction information does grouping remove?}
+There is a precise reason to try source metadata in the grouped phase, and a limit to what it can do. Consider only complete target groups of four body tokens in phase~I with a predecessor in the same record. Choose a group uniformly and then one of its four offsets uniformly. Let $Y$ be the selected token. For a shared prediction, averaging loss over the random offset gives the mean of the four target losses. Use bits throughout this comparison. Let $X$ contain the ordered tokens strictly before $Y$, its offset, the group boundaries and the locations of prefix slots with their contents hidden. Write $Z$ for the sequence of unordered groups strictly before the target group, with those prefix slots still blank. Thus $Z$ is a function of $X$. Write $W$ for the actual prefix tokens. The model's pooled context is a function of $(Z,W)$, since their values specify each previous group's embedding sum. Using the same slots throughout prevents a change in document coverage from entering this comparison.
+
+For a context $V$ let $H(Y\mid V)$ denote the expectation of $-\log_2 p(Y\mid V)$ under the true distribution. This is the least possible expected log loss in bits given $V$. Indeed, replacing $p$ by any predictive distribution $q$ adds $\mathbb E_V\!\left[\sum_y p(y\mid V)\log_2[p(y\mid V)/q(y\mid V)]\right]$. This is nonnegative by $\ln t\leq t-1$ applied to $t=q/p$ on the support of $p$, and infinite if $q$ vanishes there. Define $I(Y;A\mid V)=H(Y\mid V)-H(Y\mid A,V)$, the reduction in optimal loss when $A$ is revealed. It is nonnegative since a predictor may ignore $A$. Adding and subtracting $H(Y\mid Z)$ and using $H(Y\mid X,Z)=H(Y\mid X)$ gives
+\begin{equation}\label{eq:info}
+ H(Y\mid Z,W)-H(Y\mid X)
+   = I(Y;X\mid Z)-I(Y;W\mid Z).
+\end{equation}
+The first term charges the lost order, offset and earlier tokens within the target group. The second credits the remaining information about the target supplied by the host. For example, if every target group is the same four distinct symbols in fixed order, knowing the offset gives zero loss. A shared prediction without the offset costs two bits per token even with the host. Conversely, if a fair host bit selects one of two constant-symbol groups and the rest of the preceding groups reveal nothing, it saves one bit against $Z$ alone.
+
+Equation~\eqref{eq:info} concerns optimal predictors on a restricted population with blank prefix slots. The actual plain-text controls shift the body left and thus change the group boundaries. The identity does not estimate their causal contrast. Embedding collisions, finite capacity and optimization can widen or narrow the observed loss difference. As a diagnostic, compare predictors with inputs $X$, $Z$ and $(Z,W)$ on exactly the same held-out targets. Their losses estimate achievable differences for those predictors. They do not identify conditional mutual information without control of approximation error. A grammar study \cite{c88} finds that transfer can depend on whether a downstream prompt reveals the source. In MeCo \cite[Tables~4 and~14]{c7} a prefix throughout gives 50.3 versus 55.7 for ordinary training and 56.7 with a final $10\%$ unprefixed stage. This motivates both the cooldown and evaluation without hosts.
+
+One can probe the distinction in \eqref{eq:info} without optimizing against the test tasks. On a development split, train a diagnostic arm that permutes hosts among records of equal prefix length, within each phase. Record the fraction whose host actually changes. The extra arm costs a training run. Permutation preserves prefix positions and lengths while disrupting the association with content. Compare with true hosts at the end of phase~I and after 100 ordinary updates, using identical development targets within each comparison. A separate ablation that reorders tokens only within a preceding group should leave its pooled representation unchanged in exact arithmetic. Any discrepancy beyond numerical tolerance would indicate a mismatch between the implemented objective and the one analyzed here.
+
+\newpage
+\emph{What does the closest dense experiment show?}
+Peng et al.~\cite[Tables~1--3]{c16} train a 3B model on DCLM at three ordinary horizons and one grouped horizon. The grouped run uses six tokens per position for 6,000 of 20,000 updates. It then restores ordinary prediction. The main table highlights four tasks. We recompute the mean and worst decline using the eight zero-shot tasks in the expanded table. Restricting the comparison to the four highlighted tasks would miss both regressions against the 75B-token control.
+
+\begin{table}[!ht]
+\caption{Reanalysis of the 3B runs in \cite{c16}. Each row compares the same 105B-token grouped run with one ordinary run. Hours are B200 accelerator-hours. The loss is training loss. Changes are grouped minus ordinary in percentage points.}
+\label{tab:peng}
+\centering\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Control & Hours & Loss & Mean & Mean change & Wins & Worst change\\
+\midrule
+42B tokens & 247 & 2.808 & 50.91 & $+3.49$ & 8/8 & $+1.6$\\
+75B tokens & 443 & 2.677 & 53.63 & $+0.78$ & 6/8 & $-2.1$\\
+105B tokens & 622 & 2.640 & 55.04 & $-0.64$ & 2/8 & $-4.6$\\
+\midrule
+Grouped run & 247 & 2.676 & 54.40 & & &\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+At equal accelerator-hours the grouped run improves every score, while reading $105/42=2.5$ times the text. Against the 75B control, it nearly matches training loss at a saving factor of $443/247=1.79$. BoolQ falls from 62.1 to 60.0 and WinoGrande from 60.0 to 59.6. A two-point limit on any drop would reject this comparison on the printed cells. At equal text exposure the saving factor is $622/247=2.52$. Only OpenBookQA and PIQA improve. The mean loses 0.6375 points and BoolQ loses 4.6. The mean changes in Table~\ref{tab:peng} are calculated before rounding. These are descriptive contrasts. Neither training loss nor the eight-task mean is the held-out quality test in Section~\ref{sec:test}.
+
+Reinitializing both vocabulary matrices at the switch raises training loss from 2.676 to 2.938 \cite[Table~2]{c16}. This motivates carrying them across the switch. It gives no estimate of the effect of carrying optimizer moments. An early phase with four tokens per position instead of six may preserve more order but its raw throughput will also differ. In the proposed schedule $4/7$ of raw slots pass through grouped training even though that phase uses only $1/4$ of the updates. A short phase in steps can therefore affect most of the text.
+
+The proposed recipe depends on two distinct effects. Early grouping must lower the cost of processing a given amount of text. The model must also tolerate reading less text than the full reference. Host conditioning is a candidate for the latter task. No row in Table~\ref{tab:peng} tests the joint intervention. In particular, multiplying the $1.79$ accelerator-hour ratio by MeCo's $1.5$ training-horizon ratio would combine different models, targets and data volumes. Equation~\eqref{eq:ratio} avoids that operation.
+
+\newpage
+\section{Testing the multiplier}\label{sec:test}
+
+\emph{Controls.}
+Use the eight arms in Table~\ref{tab:arms} for a descriptive comparison on development data with common initialization. Scale the optimizer schedule to each horizon. Save the halfway checkpoint of $F$ separately from $H$, which has its own cooldown. Fix every endpoint at the final update of its arm. An update count alone does not ensure matched FLOPs.
+
+\begin{table}[!ht]
+\caption{Controls at 1.59B parameters. Each grouped step uses four times the slots. The last column counts initial updates with the host rule enabled. The $E$ horizon is illustrative.}
+\label{tab:arms}
+\centering\small
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+Arm & Purpose & Grouped & Ordinary & With hosts\\
+\midrule
+$F$ & Full reference & 0 & 57,600 & 0\\
+$H$ & Half the ordinary updates & 0 & 28,800 & 0\\
+$E$ & Ordinary at candidate cost & 0 & 27,864 & 0\\
+$P_0$ & Same positions as candidate & 0 & 24,000 & 0\\
+\midrule
+$U$ & Same text, ordinary & 0 & 42,000 & 0\\
+$M$ & Same text, metadata only & 0 & 42,000 & 37,800\\
+$G$ & Same text, grouping only & 6,000 & 18,000 & 0\\
+$J$ & Joint candidate & 6,000 & 18,000 & 19,800\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For the large study, fix the horizon of $E$ before evaluating quality by dividing the projected total candidate cost by the profiled ordinary step cost and rounding down. This gives 27,864 updates at the planning limits. Use training alone for $E$, giving it the full allowance. Report its realized cost divided by $J$'s. Call it matched only within $1\%$. If $E$ also meets the development targets, a shorter ordinary run may suffice. A single result for $E$ cannot establish superiority of $J$. Confirming an incremental gain requires a separate prespecified paired comparison with $E$.
+
+For $J$ pack the first $37{,}800\cdot512$ rows with the host rule. Requeue unconsumed spans from the open window in their original order, then repack without hosts. Replay the frozen body spans and row boundaries in $U,M,G,J$. When omitting a prefix, move its space to masked trailing padding within that record. Use native plain packing in $F,H,E,P_0$. With arm symbols denoting scores, $J-G-M+U$ measures the interaction of metadata and grouping policies. It includes changes in alignment, eligible labels and update count. It cannot isolate word order alone.
+
+\emph{How large a loss can the recipe absorb?}
+Let $h_j=M_j-F_j$ and $\ell_j=M_j-J_j$. Then $J_j-F_j\geq-\delta_j$ holds exactly when $\ell_j\leq h_j+\delta_j$. To stress-test this requirement, substitute the published 160B MeCo and 240B standard scores for $M$ and $F$ \cite[Table~1]{c7}. The ten printed scores average 56.71 and 56.73. A half-point mean margin would allow a loss of only 0.48 points after adding grouping. On Social IQA, $h_j=52.6-54.9=-2.3$, so a two-point margin requires an \emph{improvement} of at least 0.3 points. These thresholds illustrate risk. With the new packing and horizons the actual scores could differ.
+
+The perplexities in the same comparison provide a second warning. If they were evaluated on the same tokens, with $a$ original bytes per scored token, the implied excess loss would be $\log_2(13.3/12.9)/a$ bits per byte. At $a=4$ the excess would be $0.0110$, just outside the proposed $0.01$ tolerance. The threshold is $a=\log_2(13.3/12.9)/0.01\simeq4.406$. The byte counts and unrounded losses are needed to decide. Neither the task average nor the perplexity ratio alone settles the proposed joint claim.
+
+\newpage
+\emph{Quality and contamination controls.}
+Freeze the harness revision, task definitions, demonstrations, splits and score aggregation before training. Use the five-shot task configurations in MeCo's \nolinkurl{olmes-eval} \cite{c7,c89} for MMLU, ARC-Easy, ARC-Challenge, CommonsenseQA, HellaSwag, OpenBookQA, PIQA, Social IQA, WinoGrande and its added TruthfulQA task. Use the pinned wrapper's scoring rule, including the better of multiple-choice and completion scores where defined. Publish both component scores. Disable MeCo's 1,000-item subsampling and score all labeled items of each evaluation split outside the demonstrations. Use no host hint or instruction tuning. This is a new protocol, so reevaluate all arms identically.
+
+Allow a decline of 0.5 percentage points in the unweighted ten-task mean. Add BoolQ validation and RACE-high test as zero-shot transfer tasks. Present passage, question and choices in order, labeling RACE-high choices A through D and BoolQ answers A for no and B for yes. After a fixed answer cue select the most probable label string including one leading space, resolving ties by the first label. Archive prompt bytes. Before training, verify that each prompt and every candidate completion fit in 8,192 positions. Resolve overflows in the protocol before freezing it. Allow at most a two-point decline on \emph{each} of the twelve tasks. Additionally allow at most 0.01 extra bits per byte on the sealed text. Use the sum of negative base-two log probabilities of body tokens divided by the total original UTF-8 bytes of those bodies, with identical span boundaries and ordinary causal prediction. These are proposed engineering tolerances.
+
+Before splitting the corpus remove any component containing a complete normalized question or a contiguous 13-word sequence from any evaluation item, including answer choices and demonstrations. Use Unicode NFKC normalization, case folding and collapsed whitespace, and check all members before discarding duplicates. Screen for paraphrases by retrieval, inspect flagged pairs and remove confirmed source families. Publish match rates, rejected counts and samples for audit where permitted. Keep all confirmation items out of pilots and tuning. Before splitting, quarantine entire components touching the four file prefixes used in Section~\ref{sec:pilot}, including their tokenizer and test records. If material leakage is discovered later, withdraw the affected claim and repeat on fresh, independently screened tests. This procedure reduces exposure risk without certifying that no related content remains.
+
+\emph{Implementation and stopping rules.}
+Convert DCLM's \nolinkurl{text} and \nolinkurl{url} into the unpacked MeCo fields \nolinkurl{input_ids}, \nolinkurl{url} and \nolinkurl{length} before framing. See \nolinkurl{datatools/mds_pack_data.py} and \nolinkurl{run_configs/dclm_1.6b_160b_baseline.yaml} \cite{c7}. Check the shifted targets in \nolinkurl{modeling_llama.py} of PatchTrain \cite{c15}. Averaging four per-offset mean losses gives incorrect weights under unequal masking. Sum valid losses first. Tile the projection or use microbatches. A single global bfloat16 logit array would require $2P\cdot128{,}256$ bytes, over 1 TB. Verify the loss and gradient against explicit sums. Test exact resumption of span order and optimizer and random states.
+
+Fix the confirmation seeds before screening any packs. Use separate seeds for development and profiling. Check supply, host coverage and occupancy before training. Report URL parsing failures, overlength prefixes and the fraction of body tokens with a valid prefix in each phase. Require a nonzero number of valid hosts in both host phases and verify the $91\%$ occupancy gate separately for each paired candidate. Do not replace unfavorable packs by drawing new seeds. Record peak storage and processing time. For example, 128 eight-byte hashes per record for roughly 3.02B records would occupy about 3.09 TB. Stream the signature bands. Stop if projected total cost exceeds half the budget or if any required comparison cannot be completed. Any revision after screening requires fresh confirmation.
+
+Log span IDs, slots, body and eligible counts, step costs, waits and retries. Reconcile phase totals against job records. Include every run used for development in the cost of a new search. The scientific controls may be reported separately only when they serve solely to evaluate an already fixed recipe.
+
+\newpage
+\emph{Confirmation.}
+The primary claim compares $J$ with the specified $F$ on fresh paired seeds. It concerns a fixed budget and fixed tests. It establishes neither the minimum cost of ordinary training nor an incremental advantage over $E$. Use independent pairs $i=1,\ldots,n$ with common initialization and ordering seeds within each pair. Require all pairs to complete. Unrecovered failures, missing observations or unverified accounting leave the claim unresolved. Do not select successful seeds.
+
+Let $D_{ij}$ be candidate minus reference for each of the twelve task accuracies and the ten-task mean. Reverse the sign for bits per byte. Add $D_{i,c}=C_{iF}-2C_{iJ}$ in FLOPs with tolerance zero using \eqref{eq:ratio}. This tests a ratio of expected costs. There are fifteen endpoints. Define $\mu_j$ as the expectation over runs conditional on the fixed corpus, evaluation sets, hardware and any fixed preparation work. Require rejection of every null $\mu_j\leq-\delta_j$ by a one-sided test of size at most $0.05$. If any true mean is at or below its boundary, joint rejection entails rejecting at least one particular true null. Thus the probability of a false joint claim is at most $0.05$ whenever the individual tests are valid, regardless of dependence between endpoints. Selecting the recipe or checkpoint on these outcomes would invalidate the argument.
+
+For planning, model independent paired differences on each stochastic endpoint as identically distributed normal variables of variance $\sigma_j^2>0$. Under this model require $\bar D_j-t_{n-1,0.95}s_j/\sqrt n>-\delta_j$, with $s_j$ the sample standard deviation and $t_{\nu,p}$ the $p$ quantile of Student's $t$ distribution. For a known deterministic cost, check $C_F\geq2C_J$ directly and omit its statistical test. The strict stochastic test is conservative at equality. With standardized margin distance $a_j=(\mu_j+\delta_j)/\sigma_j$, the statistic $\sqrt n(\bar D_j+\delta_j)/s_j$ has a noncentral $t$ distribution with $n-1$ degrees of freedom and noncentrality $\sqrt n\,a_j$. For $a_j\geq1$ and $n=17$, its cumulative probability at $t_{16,0.95}$ is at most $0.01085$, the per-endpoint miss bound. A union bound gives joint power at least $1-15(0.01085)>0.837$. At $a_j\geq0.5$, 62 pairs suffice for this bound to clear $80\%$. These calculations describe a working model. Bounded accuracies cannot be exactly normal, and the approximation can be poor with few seeds.
+
+Prespecify the tests and sample size before confirmation. Do not add pairs in response to the outcome. At the planning limits, 17 pairs carry a conservative charge of $17(1+0.48375)=25.22$ full runs. If the entire preparation is fixed and reused once across these pairs, actual spend before evaluation and controls would instead be $17(1+0.44375)+0.04=24.58$ full runs. A single pair gives a descriptive comparison only.
+
+For independent draws of a bounded difference with known range width $w_j$, Hoeffding's inequality \cite{c90} gives a distribution-free lower bound $\bar D_j-w_j\sqrt{\ln(20)/(2n)}$. The probability of overestimation by at least $x$ is at most $\exp(-2nx^2/w_j^2)$, equal to $0.05$ at this subtraction. A difference of percentages has range $[-100,100]$. With 17 pairs the subtraction would be 59.37 points, far wider than the proposed margins. Unbounded cost and log loss each require a separately justified test. Without defensible assumptions for all endpoints, report the comparison as provisional. Inference over new questions also requires sampling uncertainty over items, grouping related passages.
+
+With both means preserved on the printed cells, the observed saving in Table~\ref{tab:cases} falls from $2.00$ to $1.52$ when every decline is capped at two points. The proposed schedule can fit half the reference FLOPs under the stated assumptions. Its quality and elapsed time at 1.59B remain open. Testing substitution for a larger model additionally requires both recipes at both sizes.
+
+
+\newpage
+\section{A paired experiment on web text}\label{sec:pilot}
+
+We ran a reduced version of the schedule to test two separate claims. Can the joint recipe $J$ approach the full reference $F$ at less than half its estimated matrix work? At the same estimated work, does $J$ improve on ordinary training $E$? The first comparison tests the target. The second asks whether the intervention helps. Before scoring, a local plan fixed the primary measure (combined bits per byte), a tolerance of $0.01$, six paired seeds, ten arms and final-checkpoint evaluation. The plan was not externally registered. The 60 planned runs test next-token prediction. Twelve ordinary runs later checked a second cost convention. They cannot establish noninferiority on the twelve tasks of Section~\ref{sec:test}.
+
+\emph{Corpus and split.}
+We read the first 16 MiB of each of four compressed files in \href{https://huggingface.co/datasets/mlfoundations/dclm-baseline-1.0/tree/a3b142c183aebe5af344955ae20836eb34dcf69b}{DCLM-Baseline 1.0} \cite{c4}, revision \texttt{a3b142c183ae}. We used global shards 01, 03, 06 and 09, local shard 0 and file 00000000. Of 29,293 complete records, 27,356 had a hostname and at least 512 characters. We retained at most the first 1,600 characters per document. After shuffling with seed 10873, we rejected a prefix if its normalized text was identical to a retained prefix or shared a contiguous sequence of 13 words with one. Matching used Unicode NFKC, case folding and whitespace splitting. This left 25,109 prefixes. The screen can remove boilerplate and miss paraphrases. Deduplication preceded splitting, so retained training and test samples depend on each other.
+
+We assigned a hostname to a separate evaluation pool when the first 32 bits of the SHA-256 digest of its lowercase UTF-8 spelling, read in big-endian order, were divisible by five. We fit a byte-pair encoding (BPE) tokenizer over bytes on the first 1,024 documents from the remaining pool and set them aside. We used the full byte alphabet, minimum pair frequency ten, no added leading space and a vocabulary of 512, including three special symbols. We encoded body and host prefix separately, requiring at least 254 body tokens and a prefix of 3 to 32 tokens. After excluding tokenizer documents we reserved the first 256 eligible records from each pool for scoring and took the next 12,288 from the training pool as the pretraining reservoir. Every selection followed the original shuffle. The reservoir contained 2,932 hostnames. No test document entered tokenizer or model fitting. Excerpt sampling from four file openings restricts inference to this slice of the corpus.
+
+The first panel (\emph{Pool}) comes from the same hostname pool as the reservoir. Between 160 and 171 of its 256 records had a hostname present among the documents read by $J$, depending on the seed. The second panel (\emph{New}) contains 141 distinct hostnames absent from the reservoir. Different subdomains can still belong to the same publisher. This split probes transfer across hostnames, without claiming independence between publishers. No host prefix was supplied at inference.
+
+\emph{Model.}
+We trained all arms from scratch in float32 on a CPU. The model has three blocks, width 64, four query heads, one key/value head, head width 16 and gated feedforward width 160. The rotary base, RMS normalization, separate input and output matrices and optimizer settings follow Section~\ref{sec:recipe}, with residual output initialization scaled by $1/\sqrt{6}$. The 188,864 parameters include 32,768 input embedding entries. Each arm warms up for the nearest integer to $5\%$ of its own updates and then follows its own cosine decay. No optimizer state is reset at a transition. We used one excerpt per row, requiring a usable host even for the plain controls. This avoids changes in document eligibility across arms. It limits transfer to corpora with missing or invalid URLs. We omitted MinHash and multi-record packing.
+
+We checked target shifts, invariance to permutation within a group, causality and agreement of the loss and its logit gradients with explicitly repeated cross-entropy terms. A separate data rebuild reproduced all array hashes. Repeating $J$ at seed 61 reproduced the final weight digest, training trace and document scores exactly. This repeat is excluded from all estimates. The plan and code hashes in the archive document the implementation. They provide no independent timestamp.
+ 
+\newpage
+\emph{Schedules and matching.}
+One row holds a single excerpt of 256 slots. Plain rows contain the beginning marker, 254 body tokens and the end marker. A prefixed record uses the same host format as Section~\ref{sec:recipe} and shortens its body by the prefix length. To keep body spans identical in $U,M,G,J$, rows without metadata in $U,G$ move the prefix allowance to masked trailing padding until cooldown. In $G$, the first group contains the beginning marker and three body tokens without a predictor. Consequently $G$ scores 2,880 fewer body labels than $J$ on the same text. We verified identical span hashes within each quadruple. In $J$, body occupancy ranged from $93.01\%$ to $93.08\%$. The right padding cannot affect earlier positions under causal attention.
+
+The ordinary controls $F,H,E,P_0$ use plain rows throughout. An ordinary update processes two rows. A grouped update processes eight rows of 64 pooled positions. Both have 512 network positions. In $J$ we divided the three update counts of Table~\ref{tab:recipe} by 50, giving 120 grouped, 276 ordinary with hosts and 84 ordinary without hosts. Both $J$ and $G$ switch to ordinary prediction at update 121. At fixed text, $M$ uses 756 ordinary updates with hosts and 84 without. We also included a metadata-only control $E_M$ matched to $J$'s matrix budget, with 412 updates with hosts then 46 without. A second joint schedule $J_+$ uses 150, 345 and 105 updates respectively. It tests whether spending almost the entire half budget changes the comparison with $H$.
+
+\begin{table}[!ht]
+\caption{Pilot budgets. $g,u$ are grouped and ordinary updates. Slots include framing and padding. Matrix work counts training products in billions of FLOPs. The last two columns are mean training-loop seconds over the six paired seeds.}
+\label{tab:smallcost}
+\centering\small
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Arm & $g$ & $u$ & Slots & Matrix work & Fraction of $F$ & CPU & Elapsed\\
+\midrule
+$F$ & 0 & 1,152 & 589,824 & 725.46 & 1.0000 & 36.91 & 45.46\\
+$H$ & 0 & 576 & 294,912 & 362.73 & 0.5000 & 18.03 & 23.04\\
+$E$ & 0 & 458 & 234,496 & 288.42 & 0.3976 & 14.82 & 17.56\\
+$E_M$ & 0 & 458 & 234,496 & 288.42 & 0.3976 & 14.99 & 16.18\\
+$P_0$ & 0 & 480 & 245,760 & 302.27 & 0.4167 & 15.24 & 20.57\\
+\midrule
+$U$ & 0 & 840 & 430,080 & 528.98 & 0.7292 & 27.33 & 30.23\\
+$M$ & 0 & 840 & 430,080 & 528.98 & 0.7292 & 27.77 & 32.77\\
+$G$ & 120 & 360 & 430,080 & 288.68 & 0.3979 & 14.77 & 21.48\\
+$J$ & 120 & 360 & 430,080 & 288.68 & 0.3979 & 14.50 & 16.51\\
+$J_+$ & 150 & 450 & 537,600 & 360.85 & 0.4974 & 18.09 & 23.38\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The $J$ schedule processes 245,760 network positions versus 589,824 in $F$. It uses $41.67\%$ of the positions, $72.92\%$ of the raw slots and $68.39\%$ of the mean body tokens of $F$. Thus only the position count falls by half or more among these three measures.
+
+The weight matrices used in dense products contain $W=3[(2+2/4)64^2+3(64)(160)]+64(512)=155{,}648$ entries. If $k$ is the group size, $T=256/k$ and $P=512$, we count $6P[W+3(64)(T+1)]$ FLOPs per update. Counting a multiply and add as two FLOPs, the two attention products per layer use $T(T+1)/2$ causal pairs per head per row. The three product passes are forward, input gradient and weight or second-input gradient. This gives 629,735,424 operations per plain update and 516,489,216 per grouped update. This estimate omits normalization, pooling, embedding lookups and gradients, nonlinearities, optimization and preparation. On synthetic updates, profiling confirmed 478,150,656 FLOPs in the dense projections, including attention projections, in both modes. The fused score and value products were counted analytically.
+
+Under this convention $E$ and $E_M$ cost $0.092\%$ less than $J$, $G$ costs exactly as much, and $J_+$ costs $0.516\%$ less than $H$. Charging full square attention instead replaces $T+1$ by $2T$. Then $E$ costs $2.88\%$ more than $J$ and $J_+$ costs $3.39\%$ less than $H$. These latter pairs fall outside the $1\%$ matching tolerance. The equal-position control $P_0$ costs $4.71\%$ more than $J$ under the primary convention.
+
+\newpage
+\emph{Prediction on held-out documents.}
+Each seed fixes initialization and a common permutation without replacement. $F,H,E$ see 2,304, 1,152 and 916 excerpts, respectively. $U,M,G,J$ share the first 1,680. We scored only the final checkpoint using ordinary causal prediction of 254 body tokens per document, starting from the beginning marker. The end marker contributes only to training. The two panels contain 123,469 and 121,219 bytes, counting the original bytes represented by each BPE piece even at a partial character boundary. For each run, bits per byte (BPB) equal the sum of all 130,048 negative base-two log probabilities divided by 244,688. Top-one accuracy is the percentage of those tokens predicted correctly.
+
+\begin{table}[!ht]
+\caption{Six-seed means. New excludes training hosts. Lower BPB and higher accuracy are better. Training body and label counts are rounded.}
+\label{tab:pilotquality}
+\centering\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Arm & Body tokens & Labels & Pool & New & Combined BPB & Top-one (\%)\\
+\midrule
+$F$ & 585,216 & 585,216 & 2.9709 & 3.0475 & 3.0088 & 15.09\\
+$H$ & 292,608 & 292,608 & 3.2575 & 3.3271 & 3.2920 & 11.92\\
+$E$ & 232,664 & 232,664 & 3.2921 & 3.3616 & 3.3265 & 11.65\\
+$E_M$ & 218,211 & 218,211 & 3.3631 & 3.4289 & 3.3957 & 10.69\\
+$P_0$ & 243,840 & 243,840 & 3.3250 & 3.3954 & 3.3599 & 11.17\\
+\midrule
+$U$ & 400,202 & 400,202 & 3.0699 & 3.1433 & 3.1063 & 13.87\\
+$M$ & 400,202 & 400,202 & 3.0822 & 3.1550 & 3.1183 & 13.65\\
+$G$ & 400,202 & 397,322 & 3.6430 & 3.7107 & 3.6765 & 6.86\\
+$J$ & 400,202 & 400,202 & 3.6195 & 3.6839 & 3.6514 & 7.15\\
+$J_+$ & 500,232 & 500,232 & 3.5537 & 3.6174 & 3.5852 & 7.76\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Let $d_i$ be BPB of $J$ minus BPB of $F$ at seed $i$. Here a positive gap is worse for $J$. The planned screen required $\bar d+t_{5,0.95}s_d/\sqrt{6}<0.01$, where $s_d$ is the sample standard deviation. The mean was $+0.6426$ and the one-sided $95\%$ upper bound was $+0.6668$. The smallest gap was $+0.6079$. The mean increase was $0.6486$ in the first panel and $0.6365$ on new hosts. Top-one accuracy fell from $15.09\%$ to $7.15\%$. The schedule failed the quality test.
+
+The estimated matrix cost ratio $F/J$ was $2.513$. At matched work $J$ read $72.0\%$ more body tokens than $E$ yet lost $0.3249$ BPB. Extending all phases by a quarter improved $J$ by $0.0662$ BPB, but $J_+$ still lost $0.2932$ BPB to $H$. Both comparisons favored ordinary training in every pair. No cheaper schedule in Table~\ref{tab:pilotquality} recovered the full reference mean within tolerance.
+
+\begin{figure}[!ht]\microtypesetup{expansion=false}
+\centering\footnotesize
+\setlength{\unitlength}{1pt}
+\begin{picture}(410,131)
+\linethickness{0.3pt}
+\color{black!23}
+\put(66.00,19.00){\line(0,1){103}}
+\put(66.00,12.00){\makebox(0,0){\color{black}40\%}}
+\put(118.00,19.00){\line(0,1){103}}
+\put(118.00,12.00){\makebox(0,0){\color{black}50\%}}
+\put(170.00,19.00){\line(0,1){103}}
+\put(170.00,12.00){\makebox(0,0){\color{black}60\%}}
+\put(222.00,19.00){\line(0,1){103}}
+\put(222.00,12.00){\makebox(0,0){\color{black}70\%}}
+\put(274.00,19.00){\line(0,1){103}}
+\put(274.00,12.00){\makebox(0,0){\color{black}80\%}}
+\put(326.00,19.00){\line(0,1){103}}
+\put(326.00,12.00){\makebox(0,0){\color{black}90\%}}
+\put(378.00,19.00){\line(0,1){103}}
+\put(378.00,12.00){\makebox(0,0){\color{black}100\%}}
+\put(40.00,22.00){\line(1,0){348}}
+\put(33.00,22.00){\makebox(0,0)[r]{\color{black}3.0}}
+\put(40.00,48.80){\line(1,0){348}}
+\put(33.00,48.80){\makebox(0,0)[r]{\color{black}3.2}}
+\put(40.00,75.60){\line(1,0){348}}
+\put(33.00,75.60){\makebox(0,0)[r]{\color{black}3.4}}
+\put(40.00,102.40){\line(1,0){348}}
+\put(33.00,102.40){\makebox(0,0)[r]{\color{black}3.6}}
+\color{black}
+\put(24,123){\makebox(0,0){BPB}}
+\put(215,0){\makebox(0,0){Estimated matrix work relative to the full run}}
+\color{ink}\linethickness{0.55pt}
+\put(40.00,24.52){\line(1,0){348}}
+\put(103.00,30.52){\makebox(0,0)[l]{\scriptsize Reference mean plus $0.01$}}
+\put(378.00,23.18){\color{black}\circle*{4}}
+\put(386.00,29.18){\makebox(0,0){\color{black}$F$}}
+\put(64.93,109.29){\color{ink}\circle*{4}}
+\put(73.93,106.29){\makebox(0,0){\color{ink}$J$}}
+\put(116.66,100.42){\color{ink}\circle*{4}}
+\put(126.66,104.42){\makebox(0,0){\color{ink}$J_+$}}
+\put(64.93,112.65){\color{ink}\circle*{4}}
+\put(55.93,115.65){\makebox(0,0){\color{ink}$G$}}
+\put(237.17,36.24){\color{black}\circle*{4}}
+\put(228.17,38.24){\makebox(0,0){\color{black}$U$}}
+\put(237.17,37.85){\color{black}\circle*{4}}
+\put(247.17,42.85){\makebox(0,0){\color{black}$M$}}
+\put(64.74,65.75){\color{black}\circle*{4}}
+\put(55.74,60.75){\makebox(0,0){\color{black}$E$}}
+\put(64.74,75.03){\color{black}\circle*{4}}
+\put(53.74,79.03){\makebox(0,0){\color{black}$E_M$}}
+\put(74.67,70.22){\color{black}\circle*{4}}
+\put(84.67,74.22){\makebox(0,0){\color{black}$P_0$}}
+\put(118.00,61.13){\color{black}\circle*{4}}
+\put(127.00,65.13){\makebox(0,0){\color{black}$H$}}
+\end{picture}
+\caption{Each point is a six-seed mean. A twofold saving requires at most $50\%$ of reference work and a score on or below the line. Setup is excluded.}
+\label{fig:pilot}
+\end{figure}
+
+\newpage
+\emph{Where the loss arose.}
+The gap decomposes as $J-F=(U-F)+(M-U)+(J-M)$. On average $U$, an ordinary run on the candidate's body spans, lost $0.0975$ BPB to $F$. Adding hosts cost $0.0120$ BPB. Adding grouping and shortening the optimization horizon cost a further $0.5331$ BPB. Summing the unrounded terms gives $0.6426$ to four decimals. The last contrast accounts for most of the gap, but cannot isolate loss of token order.
+
+\begin{table}[!ht]
+\caption{Paired BPB differences. In each two-arm row, positive favors the second arm. Intervals use $\bar d\pm t_{5,0.975}s_d/\sqrt{6}$. Dots mark means, bars show the intervals and $n_+$ counts positive differences.}
+\label{tab:differences}
+\centering\small
+\setlength{\tabcolsep}{3.6pt}
+\setlength{\unitlength}{1pt}
+\begin{tabular}{@{}llrrcr@{}}
+\toprule
+Contrast & Comparison & Mean & 95\% interval &
+\begin{picture}(107,10)(0,0)\scriptsize
+\put(12,2){\makebox(0,0){$0$}}\put(38,2){\makebox(0,0){$.2$}}\put(64,2){\makebox(0,0){$.4$}}\put(90,2){\makebox(0,0){$.6$}}
+\end{picture} & $n_+$\\
+\midrule
+$J-F$ & Full reference & $+0.6426$ & $[+0.6117,+0.6735]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(91.516,3){\line(1,0){8.042}}
+\put(91.516,1){\line(0,1){4}}\put(99.558,1){\line(0,1){4}}
+\put(95.537,3){\circle*{4}}
+\end{picture} & 6\\
+$J-E$ & Matched ordinary & $+0.3249$ & $[+0.1466,+0.5033]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(31.054,3){\line(1,0){46.373}}
+\put(31.054,1){\line(0,1){4}}\put(77.427,1){\line(0,1){4}}
+\put(54.241,3){\circle*{4}}
+\end{picture} & 6\\
+$J-E_M$ & Matched host rule & $+0.2557$ & $[+0.0640,+0.4474]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(20.326,3){\line(1,0){49.834}}
+\put(20.326,1){\line(0,1){4}}\put(70.160,1){\line(0,1){4}}
+\put(45.243,3){\circle*{4}}
+\end{picture} & 6\\
+$J-P_0$ & Equal positions & $+0.2916$ & $[+0.1263,+0.4568]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(28.415,3){\line(1,0){42.974}}
+\put(28.415,1){\line(0,1){4}}\put(71.388,1){\line(0,1){4}}
+\put(49.902,3){\circle*{4}}
+\end{picture} & 6\\
+$J-H$ & Half reference & $+0.3594$ & $[+0.2035,+0.5154]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(38.449,3){\line(1,0){40.559}}
+\put(38.449,1){\line(0,1){4}}\put(79.008,1){\line(0,1){4}}
+\put(58.728,3){\circle*{4}}
+\end{picture} & 6\\
+$J_+-H$ & Near half budget & $+0.2932$ & $[+0.1327,+0.4538]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(29.246,3){\line(1,0){41.751}}
+\put(29.246,1){\line(0,1){4}}\put(70.997,1){\line(0,1){4}}
+\put(50.122,3){\circle*{4}}
+\end{picture} & 6\\
+$J_+-F$ & Extended vs. full & $+0.5764$ & $[+0.5500,+0.6028]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(83.496,3){\line(1,0){6.869}}
+\put(83.496,1){\line(0,1){4}}\put(90.365,1){\line(0,1){4}}
+\put(86.930,3){\circle*{4}}
+\end{picture} & 6\\
+$H-F$ & Ordinary shortening & $+0.2831$ & $[+0.1272,+0.4391]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(28.534,3){\line(1,0){40.550}}
+\put(28.534,1){\line(0,1){4}}\put(69.084,1){\line(0,1){4}}
+\put(48.809,3){\circle*{4}}
+\end{picture} & 6\\
+\midrule
+$E_M-E$ & Hosts at matched work & $+0.0692$ & $[-0.0812,+0.2197]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(1.440,3){\line(1,0){39.114}}
+\put(1.440,1){\line(0,1){4}}\put(40.555,1){\line(0,1){4}}
+\put(20.998,3){\circle*{4}}
+\end{picture} & 5\\
+$M-U$ & Hosts, ordinary & $+0.0120$ & $[-0.0133,+0.0373]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(10.265,3){\line(1,0){6.590}}
+\put(10.265,1){\line(0,1){4}}\put(16.855,1){\line(0,1){4}}
+\put(13.560,3){\circle*{4}}
+\end{picture} & 5\\
+$J-G$ & Hosts, grouped & $-0.0251$ & $[-0.0688,+0.0186]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(3.051,3){\line(1,0){11.372}}
+\put(3.051,1){\line(0,1){4}}\put(14.424,1){\line(0,1){4}}
+\put(8.737,3){\circle*{4}}
+\end{picture} & 2\\
+$G-U$ & Grouping without hosts & $+0.5702$ & $[+0.5283,+0.6121]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(80.684,3){\line(1,0){10.891}}
+\put(80.684,1){\line(0,1){4}}\put(91.575,1){\line(0,1){4}}
+\put(86.130,3){\circle*{4}}
+\end{picture} & 6\\
+$J-M$ & Grouping with hosts & $+0.5331$ & $[+0.4884,+0.5778]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(75.497,3){\line(1,0){11.620}}
+\put(75.497,1){\line(0,1){4}}\put(87.117,1){\line(0,1){4}}
+\put(81.307,3){\circle*{4}}
+\end{picture} & 6\\
+$J-G-M+U$ & Interaction & $-0.0371$ & $[-0.0885,+0.0143]$ & \begin{picture}(107,8)(0,0)
+\color{black!35}\put(12,-2){\line(0,1){12}}
+\color{ink}\linethickness{0.7pt}\put(0.497,3){\line(1,0){13.360}}
+\put(0.497,1){\line(0,1){4}}\put(13.857,1){\line(0,1){4}}
+\put(7.177,3){\circle*{4}}
+\end{picture} & 1\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Grouping changes the number of optimizer updates, batch size in raw tokens and learning rate trajectory. Adding a host changes alignment and, for $G$ versus $J$, which labels are scored. The interaction interval includes zero, as do the intervals for the effect of metadata within each equal-text schedule. The data give no precise estimate of a distinct benefit from the hostname. At equal positions $P_0$ also outperformed $J$, despite seeing fewer body tokens. The post-transition median gradient norm in $J$ was $0.568$ over updates 121--130, up from $0.277$ over updates 111--120, pooling seeds before clipping. This exploratory diagnostic measures a change at the switch. The target and batch composition also changed. All updates completed with finite losses and gradient norms.
+
+These intervals describe variation across seeds for a fixed sample of text. The stated marginal coverage assumes independent, identically distributed normal paired differences for each contrast. There are only six pairs, and the dispersion varies considerably by arm. For example, $E$ ranged from $3.208$ to $3.556$ BPB. The intervals for secondary comparisons are descriptive, with no adjustment for multiple comparisons. Treating every token or every test document as an independent training replicate would understate uncertainty about the schedule.
+
+A check based on signs avoids the normality assumption at the expense of changing the question. If the probability of exceeding the tolerance were at most one half for each independent pair, the probability of six exceedances would be at most $(1/2)^6=0.015625$. This exploratory calculation concerns the frequency of a miss, whereas the planned criterion concerns a mean. Neither analysis samples new corpora, tasks or model sizes.
+
+We also checked whether a single seed or a few difficult excerpts drove the result. Across the six ways of omitting one seed, the mean gap ranged from $0.6360$ to $0.6495$ BPB against $F$ and $0.2974$ to $0.3779$ against $E$. Averaging within each document over all six seeds, $J$ had higher BPB on all 512 documents against $F$ and on 511 against $E$. These post hoc counts describe the fixed panel.
+
+
+\newpage
+\emph{Checks after the main comparison.}
+We ran twelve additional ordinary controls, keeping the six seed pairs and flooring the number of updates affordable under full square attention. This gave 445 steps for $E_s$ against $J$ and 556 for $H_s$ against $J_+$. Training costs under this convention were 347.16 versus 347.29 and 433.76 versus 434.11 billion FLOPs, respectively. Both pairs match within $0.1\%$. The mean BPB gaps were $J-E_s=0.2566$ and $J_+-H_s=0.3170$. Every paired difference remained positive. These controls reuse the test set and were added after seeing the planned results.
+
+\begin{table}[!ht]
+\caption{Individual final BPB scores. The last two columns are the post hoc controls. All computations use unrounded scores.}
+\label{tab:pilotseed}
+\centering\small
+\begin{tabular}{@{}rrrrrrrr@{}}
+\toprule
+Seed & $F$ & $J$ & $E$ & $J_+$ & $H$ & $E_s$ & $H_s$\\
+\midrule
+61 & 3.0048 & 3.6804 & 3.2178 & 3.6135 & 3.1585 & 3.2992 & 3.1890\\
+103 & 3.0213 & 3.6358 & 3.2332 & 3.5942 & 3.1652 & 3.2302 & 3.1841\\
+179 & 3.0093 & 3.6367 & 3.2078 & 3.5597 & 3.1654 & 3.2319 & 3.1856\\
+257 & 3.0072 & 3.6699 & 3.5082 & 3.5993 & 3.3609 & 3.5166 & 3.4410\\
+353 & 3.0078 & 3.6157 & 3.5556 & 3.5523 & 3.4407 & 3.6018 & 3.4347\\
+461 & 3.0027 & 3.6701 & 3.2364 & 3.5923 & 3.4612 & 3.4890 & 3.1747\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+As a check on boilerplate, 15 test excerpts had the same first 32 body tokens as at least one reservoir excerpt. None shared the first 64. Dropping all 15 left 237,805 bytes. The mean gaps to $F$ and $E$ were then $0.6413$ and $0.3247$ BPB. This check covers exact openings only.
+
+\emph{Time and scope.}
+Six single-threaded workers ran concurrently on AMD EPYC 9V74 CPUs with PyTorch 2.9.1. Each ran one seed in shuffled arm order. Under causal accounting, the 60 planned runs used an estimated 23.781 trillion matrix FLOPs and the 12 follow-ups another 3.782 trillion. The 72 training loops took 1,439 process seconds, including optimization. Evaluation took another 193. Loop times exclude initialization, synthetic warm-up, data processing, row construction and scoring. Mean CPU time for $E$ exceeded that for $J$ by $2.16\%$. The match concerns matrix work only.
+
+The ratio of mean loop times $F/J$ was $2.54$ in process seconds and $2.75$ in elapsed seconds. The paired ratios ranged from $2.20$ to $2.94$ and $1.55$ to $4.29$, respectively. For $2J-F$ in seconds, the respective means were $-7.901$ and $-12.442$, with nominal one-sided $95\%$ upper bounds of $-4.380$ and $+0.104$. Even under the paired $t$ model the elapsed-time bound crosses zero. Concurrent workers can share timing disturbances. These comparisons do not establish a twofold reduction in elapsed time.
+
+Corpus preparation from local files, including tokenizer training, took 17.525 process seconds. Row construction averaged 0.014 seconds for $F$ and 0.009 for $J$. Charging preparation once per standalone pipeline gives $(36.909+0.014+17.525)/(14.504+0.009+17.525)\simeq1.70$. Charging all preparation to $J$ against training alone for $F$ gives $1.15$. Both ratios exclude downloads and research controls. By \eqref{eq:cost}, symmetric reuse gives a ratio above two when $17.525/k<7.896$, first at $k=3$. The quality gap remains.
+
+\emph{Implication for the large run.}
+The small reference processed 3.12 network positions per parameter, versus 152.07 in the proposed full run. Tokenizer, precision, context, packing and optimization regime also differ. The grouped phase spent just 120 updates learning the shared distribution for four future tokens. Its effect after much longer training is unknown. A useful next test would increase positions per parameter while keeping the same controls and evaluating on a fresh panel. We would require recovery of the held-out loss gap before launching a large comparison. The pilot provides no evidence of a twofold saving at matched quality or of parity with a larger model.
+
+
+The source contains numerical checks. The accompanying archive includes the plan, code, input checksums, traces and document scores. Run \texttt{verify\_pilot.py} to check the published runs and \texttt{analyze.py} to regenerate the summaries without retraining.
+
+\newpage
+\begin{thebibliography}{99}
+\bibitem{c1} C. Li, Z. Yao, X. Wu, M. Zhang, C. Holmes, C. Li and Y. He,
+\emph{DeepSpeed Data Efficiency: Improving deep learning model quality and training efficiency via efficient data sampling and routing}, 2024. \arxiv{2212.03597v3}. \repo{deepspeedai/Megatron-DeepSpeed}.
+
+\bibitem{c2} Z. Yu, S. Das and C. Xiong,
+\emph{MATES: Model-aware data selection for efficient pretraining with data influence models}, 2024. \arxiv{2406.06046v2}. \repo{cxcscmu/MATES}.
+
+\bibitem{c3} Z. Yu, F. Peng, J. Lei, A. Overwijk, W.-t. Yih and C. Xiong,
+\emph{Group-level data selection for efficient pretraining}, 2025. \arxiv{2502.14709v2}. \repo{facebookresearch/Group-MATES}.
+
+\bibitem{c4} J. Li, A. Fang, G. Smyrnis et al.,
+\emph{DataComp-LM: In search of the next generation of training sets for language models}, 2025. \arxiv{2406.11794v4}. \repo{mlfoundations/dclm}.
+
+\bibitem{c5} S. M. Xie, H. Pham, X. Dong et al.,
+\emph{DoReMi: Optimizing data mixtures speeds up language model pretraining}, 2023. \arxiv{2305.10429v4}. \repo{sangmichaelxie/doremi}.
+
+\bibitem{c6} L. Engstrom, A. Feldmann and A. M\k{a}dry,
+\emph{DsDm: Model-aware dataset selection with datamodels}, 2024. \arxiv{2401.12926v1}. \repo{MadryLab/DsDm}.
+
+\bibitem{c7} T. Gao, A. Wettig, L. He, Y. Dong, S. Malladi and D. Chen,
+\emph{Metadata conditioning accelerates language model pre-training}, 2025. \arxiv{2501.01956v3}. \repo{princeton-pli/MeCo}.
+
+\bibitem{c8} K. Shum, Y. Huang, H. Zou et al.,
+\emph{Predictive data selection: The data that predicts is the data that teaches}, 2025. \arxiv{2503.00808v4}. \repo{hkust-nlp/PreSelect}.
+
+\bibitem{c9} S. Wang, X. Ouyang, T. Xu et al.,
+\emph{OPUS: Towards efficient and principled data selection in large language model pre-training in every iteration}, 2026. \arxiv{2602.05400v2}. \repo{gszfwsb/OPUS}.
+
+\bibitem{c10} D. Mizrahi, A. B. L. Larsen, J. Allardice et al.,
+\emph{Language models improve when pretraining data matches target tasks}, 2025. \arxiv{2507.12466v1}.
+
+\bibitem{c11} J. Niklaus, A. Yamaguchi, M. \v{S}tef\'anik et al.,
+\emph{How can we synthesize high-quality pretraining data? A systematic study of prompt design, generator model, and source data}, 2026. \arxiv{2604.13977v2}. \repo{huggingface/finephrase}.
+
+\bibitem{c12} DatologyAI Team,
+\emph{BeyondWeb: Lessons from scaling synthetic data for trillion-scale pretraining}, 2025. \arxiv{2508.10975v2}.
+
+\bibitem{c13} Z. Huang, Y. Wang, S. Xia and P. Liu,
+\emph{DataOrchestra: Learning to orchestrate per-example curation of pretraining data}, 2026. \arxiv{2607.24717v1}. \repo{GAIR-NLP/DataOrchestra}.
+
+\bibitem{c14} J. Ye, V. Feldman and K. Talwar,
+\emph{Cram less to fit more: Training data pruning improves memorization of facts}, 2026. \arxiv{2604.08519v1}.
+
+\bibitem{c15} C. Shao, F. Meng and J. Zhou,
+\emph{Beyond next token prediction: Patch-level training for large language models}, 2025. \arxiv{2407.12665v3}. \repo{shaochenze/PatchTrain}.
+
+\bibitem{c16} B. Peng, T. Gigant and J. Quesnelle,
+\emph{Efficient pre-training with token superposition}, 2026. \arxiv{2605.06546v2}.
+
+\bibitem{c17} M. I. Bal, V. Cevher and M. Muehlebach,
+\emph{ESLM: Risk-averse selective language modeling with hierarchical batch selection}, Transactions on Machine Learning Research, 2026. \arxiv{2505.19893v2}.
+
+\bibitem{c18} A. Karpathy and contributors,
+\emph{nanochat: Dataset upgrade from FineWeb-EDU 100B to ClimbMix 400B}, 2026. \href{https://github.com/karpathy/nanochat/blob/master/dev/LOG.md}{Project record}. \repo{karpathy/nanochat}.
+
+\bibitem{c19} K. Jordan and contributors,
+\emph{Modded-NanoGPT: NanoGPT speedrun}, 2026. \href{https://github.com/KellerJordan/modded-nanogpt/blob/master/README.md}{Project record}. \repo{KellerJordan/modded-nanogpt}.
+
+\bibitem{c20} Udgam Labs,
+\emph{Laghu: a 152M chat model trained from scratch for \$146, released fully open}, 2026. \href{https://udgamlabs.com/research/laghu}{Report}. \repo{udgamlabs/laghu}.
+
+\bibitem{c21} I. Magnusson, N. Tai, B. Bogin et al.,
+\emph{DataDecide: How to predict best pretraining data with small experiments}, 2025. \arxiv{2504.11393v2}. \repo{allenai/DataDecide}.
+
+\bibitem{c22} J. T. Wang et al.,
+\emph{Can Small Training Runs Reliably Guide Data Curation? Rethinking Proxy-Model Practice}, 2026. \arxiv{2512.24503v2}.
+
+\bibitem{c23} A. Patel, S. Reddy, M. Mosbach and D. Bahdanau,
+\emph{Forecasting Downstream Performance of LLMs With Proxy Metrics}, 2026. \arxiv{2605.18607v1}. \repo{McGill-NLP/proxy-metrics}.
+
+\bibitem{c24} S. Y. Gadre et al.,
+\emph{Language Models Scale Reliably with Over-Training and on Downstream Tasks}, 2024. \arxiv{2403.08540}. \repo{mlfoundations/scaling}.
+
+\bibitem{c25} S. Fan et al.,
+\emph{The Magic Correlations: Understanding Knowledge Transfer from Pretraining to Supervised Fine-Tuning}, 2026. \arxiv{2602.11217}.
+
+\bibitem{c26} S. Yang et al.,
+\emph{Rethinking Benchmark and Contamination for Language Models with Rephrased Samples}, 2023. \arxiv{2311.04850}. \repo{lm-sys/llm-decontaminator}.
+
+\bibitem{c27} A. Spiesberger, J. J. Vazquez et al.,
+\emph{Soft Contamination Means Benchmarks Test Shallow Generalization}, 2026. \arxiv{2602.12413v2}. \repo{AriSpiesberger/Soft-Contamination-Prevelance}.
+
+\bibitem{c28} Y. Sun et al.,
+\emph{The Emperor's New Clothes in Benchmarking? A Rigorous Examination of Mitigation Strategies for LLM Benchmark Data Contamination}, 2025. \arxiv{2503.16402}. \repo{ASTRAL-Group/BDC-mitigation-assessment}.
+
+\bibitem{c29} G. Penedo et al.,
+\emph{The FineWeb Datasets: Decanting the Web for the Finest Text Data at Scale}, 2024. \arxiv{2406.17557}. \repo{huggingface/datatrove}.
+
+\bibitem{c30} L. Ben Allal et al.,
+\emph{SmolLM2: When Smol Goes Big---Data-Centric Training of a Small Language Model}, 2025. \arxiv{2502.02737}. \repo{huggingface/smollm}.
+
+\bibitem{c31} A. Wettig et al.,
+\emph{QuRating: Selecting High-Quality Data for Training Language Models}, 2024. \arxiv{2402.09739}. \repo{princeton-nlp/QuRating}.
+
+\bibitem{c32} R. Peng et al.,
+\emph{DataMan: Data Manager for Pre-training Large Language Models}, 2025. \arxiv{2502.19363}. \repo{pengr/DataMan}.
+
+\bibitem{c33} A. Wettig et al.,
+\emph{Organize the Web: Constructing Domains Enhances Pre-Training Data Curation}, 2025. \arxiv{2502.10341}. \repo{CodeCreator/WebOrganizer}.
+
+\bibitem{c34} B. Messmer et al.,
+\emph{Enhancing Multilingual LLM Pretraining with Model-Based Data Selection}, 2026. \arxiv{2502.10361}. \repo{epfml/fineweb2-hq}.
+
+\bibitem{c35} C. Mohri, J. Duchi and T. Hashimoto,
+\emph{A Bitter Lesson for Data Filtering}, 2026. \arxiv{2605.19407}. \repo{chrismohrii/bitter-lesson-data-filtering}.
+
+\bibitem{c36} K. Lee et al.,
+\emph{Deduplicating Training Data Makes Language Models Better}, 2022. \arxiv{2107.06499}. \repo{google-research/deduplicate-text-datasets}.
+
+\bibitem{c37} K. Tirumala et al.,
+\emph{D4: Improving LLM Pretraining via Document De-Duplication and Diversification}, 2023. \arxiv{2308.12284}. \repo{facebookresearch/SemDeDup}.
+
+\bibitem{c38} Z. Fan et al.,
+\emph{Combatting Dimensional Collapse in LLM Pre-Training Data via Diversified File Selection}, 2025. \arxiv{2504.20644}. \repo{MediaBrain-SJTU/DiSF}.
+
+\bibitem{c39} Z. Fan et al.,
+\emph{Joint Selection for Large-Scale Pre-Training Data via Policy Gradient-based Mask Learning}, 2025. \arxiv{2512.24265}. \repo{ByteDance-Seed/DATAMASK}.
+
+\bibitem{c40} S. M. Xie et al.,
+\emph{Data Selection for Language Models via Importance Resampling}, 2023. \arxiv{2302.03169}. \repo{p-lambda/dsir}.
+
+\bibitem{c41} N. Muennighoff et al.,
+\emph{Scaling Data-Constrained Language Models}, 2023. \arxiv{2305.16264}. \repo{huggingface/datablations}.
+
+\bibitem{c42} Y. Chai and H. Xiong,
+\emph{What Is a Repeated Token Worth? The Scaling Geometry of Multi-Epoch Pretraining}, 2026. \arxiv{2610.05591}.
+
+\bibitem{c43} A. Sedova, S. Seto, N. Schluter and P. Ablin,
+\emph{Scaling Laws for Mixture Pretraining Under Data Constraints}, 2026. \arxiv{2605.12715v2}.
+
+\bibitem{c44} J. Lovelace et al.,
+\emph{Prescriptive Scaling Laws for Data Constrained Training}, 2026. \arxiv{2605.01640}. \repo{justinlovelace/data-constrained-scaling}.
+
+\bibitem{c45} qlabs-eng contributors,
+\emph{NanoGPT Slowrun: Limited Compute Track}, 2026. \href{https://github.com/qlabs-eng/slowrun/blob/main/README.md}{Project record}. \repo{qlabs-eng/slowrun}.
+
+\bibitem{c46} Q. Liu et al.,
+\emph{RegMix: Data Mixture as Regression for Language Model Pre-Training}, 2025. \arxiv{2407.01492}. \repo{sail-sg/regmix}.
+
+\bibitem{c47} M. F. Chen et al.,
+\emph{Olmix: A Framework for Data Mixing Throughout LM Development}, 2026. \arxiv{2602.12237}. \repo{allenai/olmix}.
+
+\bibitem{c48} H. Tan et al.,
+\emph{Fast Data Mixture Optimization via Gradient Descent}, 2026. \href{https://proceedings.iclr.cc/paper_files/paper/2026/hash/01d845baaa31b1043e5f280592d57dc4-Abstract-Conference.html}{ICLR}. \repo{hrtan/fastmix}.
+
+\bibitem{c49} S. Li et al.,
+\emph{Decouple Searching from Training: Scaling Data Mixing via Model Merging for Large Language Model Pre-training}, 2026. \arxiv{2602.00747}. \repo{Lucius-lsr/DeMix}.
+
+\bibitem{c50} I. Won et al.,
+\emph{TReX: Tokenizer Regression for Optimal Data Mixture}, 2026. \href{https://aclanthology.org/2026.eacl-long.298/}{ACL Anthology}. \repo{HanGyeol-Yoo/TReX}.
+
+\bibitem{c51} S. Fan, M. Pagliardini and M. Jaggi,
+\emph{DOGE: Domain Reweighting with Generalization Estimation}, 2024. \href{https://proceedings.mlr.press/v235/fan24e.html}{PMLR}. \repo{Olivia-fsm/DoGE}.
+
+\bibitem{c52} S. Fan, M. I. Glarou and M. Jaggi,
+\emph{GRAPE: Optimize Data Mixture for Group Robust Multi-target Adaptive Pretraining}, 2025. \arxiv{2505.20380}. \repo{Olivia-fsm/GRAPE_data_mixture_with_multi_target}.
+
+\bibitem{c53} A. Albalak et al.,
+\emph{Efficient Online Data Mixing for Language Model Pre-Training}, 2023. \arxiv{2312.02406}. \repo{alon-albalak/online-data-mixing}.
+
+\bibitem{c54} Y. Jiang et al.,
+\emph{Adaptive Data Optimization: Dynamic Sample Selection with Scaling Laws}, 2024. \arxiv{2410.11820}. \repo{yidingjiang/ado}.
+
+\bibitem{c55} F. Kang et al.,
+\emph{AutoScale: Scale-Aware Data Mixing for Pre-Training LLMs}, 2025. \href{https://proceedings.colm.cc/paper_files/paper/2025/hash/b24426d44bfbef35e24812c996752ceb-Abstract-Conference.html}{COLM}. \repo{feiyang-k/AutoScale}.
+
+\bibitem{c56} M. B\"other et al.,
+\emph{Mixtera: A Data Plane for Foundation Model Training}, 2026. \arxiv{2502.19790}. \repo{eth-easl/mixtera}.
+
+\bibitem{c57} D. Su et al.,
+\emph{Nemotron-CC: Transforming Common Crawl into a Refined Long-Horizon Pretraining Dataset}, 2025. \arxiv{2412.02595}. \repo{NVIDIA-NeMo/Curator}.
+
+\bibitem{c58} Z. Yu, J. Yan, S. Sanghvi, N. Atri and C. Xiong,
+\emph{ReScraper: Unified Scraping and Cleaning of Web Data for Effective LLM Pretraining}, 2026. \arxiv{2609.34287}. \repo{cxcscmu/ReScraper}.
+
+\bibitem{c59} F. Zhou et al.,
+\emph{Programming Every Example: Lifting Pre-training Data Quality Like Experts at Scale}, 2025. \arxiv{2409.17115v2}. \repo{GAIR-NLP/ProX}.
+
+\bibitem{c60} Z. Yu and C. Xiong,
+\emph{RePro: Training Language Models to Faithfully Recycle the Web for Pretraining}, 2026. \arxiv{2510.10681}. \repo{cxcscmu/RePro}.
+
+\bibitem{c61} T. Nguyen et al.,
+\emph{Recycling the Web: A Method to Enhance Pre-training Data Quality and Quantity for Language Models}, 2025. \arxiv{2506.04689}. \href{https://huggingface.co/datasets/facebook/recycling_the_web}{Dataset}.
+
+\bibitem{c62} K. Kim et al.,
+\emph{Data-efficient pre-training by scaling synthetic megadocs}, 2026. \arxiv{2603.18534}. \href{https://github.com/marin-community/marin/issues/3905}{Marin issue 3905}.
+
+\bibitem{c63} Z. Yang et al.,
+\emph{Synthetic Continued Pretraining}, 2024. \arxiv{2409.07431}. \repo{zitongyang/synthetic_continued_pretraining}.
+
+\bibitem{c64} J. Li et al.,
+\emph{MASS: Mathematical Data Selection via Skill Graphs for Pretraining Large Language Models}, 2025. \arxiv{2503.14917}. \repo{lijiazheng0917/MASS}.
+
+\bibitem{c65} S. Huang et al.,
+\emph{OpenCoder: The Open Cookbook for Top-Tier Code Large Language Models}, 2025. \arxiv{2411.04905}. \repo{OpenCoder-llm/OpenCoder-llm}.
+
+\bibitem{c66} D. Cheng et al.,
+\emph{Instruction Pre-Training: Language Models are Supervised Multitask Learners}, 2024. \arxiv{2406.14491}. \href{https://github.com/microsoft/LMOps/blob/main/instruction_pretrain/README.md}{\nolinkurl{microsoft/LMOps}}.
+
+\bibitem{c67} M. F. Chen et al.,
+\emph{Skill-it! A Data-Driven Skills Framework for Understanding and Training Language Models}, 2023. \arxiv{2307.14430}. \repo{HazyResearch/skill-it}.
+
+\bibitem{c68} M. Y. Hu, J. Petty, C. Shi, W. Merrill and T. Linzen,
+\emph{Between Circuits and Chomsky: Pre-pretraining on Formal Languages Imparts Linguistic Biases}, 2025. \href{https://aclanthology.org/2025.acl-long.478.pdf}{ACL Anthology}. \repo{michahu/pre-pretraining}.
+
+\bibitem{c69} M. Mita, T. Someya, R. Yoshida and Y. Oseki,
+\emph{Language Acquisition Device in Large Language Models}, 2026. \href{https://aclanthology.org/2026.acl-long.895.pdf}{ACL Anthology}. \repo{osekilab/LAD-PPT}.
+
+\bibitem{c70} D. Lee et al.,
+\emph{Training Language Models via Neural Cellular Automata}, 2026. \arxiv{2603.10055}. \repo{danihyunlee/nca-pre-pretraining}.
+
+\bibitem{c71} X. Guo et al.,
+\emph{Synthetic Pre-Pre-Training Improves Language Model Robustness to Noisy Pre-Training Data}, 2026. \arxiv{2605.10129}. \repo{guox18/formal-language-prepretraining}.
+
+\bibitem{c72} L. Jiang et al.,
+\emph{Procedural Pretraining: Warming Up Language Models with Abstract Data}, 2026. \arxiv{2601.21725}. \repo{zlshinnick/procedural-pretraining}.
+
+\bibitem{c73} A. Yamaguchi, T. Inaba, J. Niklaus, M. \v{S}tef\'anik, A. Villavicencio and N. Aletras,
+\emph{Synthetic pre-pretraining survives scale, but not as a grammatical prior}, 2026. \arxiv{2609.39827}. \repo{gucci-j/verify-ppt-at-scale}.
+
+\bibitem{c74} A. Stern, T. Rockt\"aschel, A. Locatelli and L. Ruis,
+\emph{Rethinking pre-pretraining}, 2026. \arxiv{2610.40051}.
+
+\bibitem{c75} L. Dini et al.,
+\emph{On the Impact of Pretraining Data Ordering in Transformer Encoder- and Decoder-Only Language Models}, 2026. \href{https://www.sciencedirect.com/science/article/abs/pii/S0950705126005769}{Journal article}. \repo{lucadinidue/curriculum_learning}.
+
+\bibitem{c76} Y. Gu et al.,
+\emph{MiniPLM: Knowledge Distillation for Pre-Training Language Models}, 2025. \arxiv{2410.17215}. \repo{thu-coai/MiniPLM}.
+
+\bibitem{c77} I. Timiryasov and J.-L. Tastet,
+\emph{Baby Llama: knowledge distillation from an ensemble of teachers trained on a small dataset with no performance penalty}, 2023. \arxiv{2308.02019}. \repo{timinar/BabyLlama}.
+
+\bibitem{c78} S. Satheesh, J. Murillo and Y. Chen,
+\emph{BabySteps at BabyLM 2026: Stronger Optimization and Causal Baselines for Data-Constrained Pretraining}, 2026. \href{https://aclanthology.org/2026.babylm-main.63.pdf}{ACL Anthology}. \repo{JorgeCMurillo/babylm-baby-steps}.
+
+\bibitem{c79} Y. Samaga et al.,
+\emph{Olmicro: Scaling Down to Accelerate the Science of Language Models}, 2026. \href{https://allenai.org/papers/olmicro}{Report}. \repo{allenai/olmicro}.
+
+\bibitem{c80} E. Schultheis et al.,
+\emph{Speedrunning GPT3: A Preliminary Report for CloverLM-4B}, 2026. \href{https://github.com/IST-DASLab/CloverLM/blob/main/REPORT.md}{Project record}. \repo{IST-DASLab/CloverLM}.
+
+\bibitem{c81} A. Liu et al.,
+\emph{SuperBPE: Space Travel for Language Models}, 2025. \arxiv{2503.13423v3}. \repo{PythonNut/superbpe}.
+
+\bibitem{c82} F. Gloeckle et al.,
+\emph{Better \& Faster Large Language Models via Multi-token Prediction}, 2024. \arxiv{2404.19737v1}.
+
+\bibitem{c83} D. Mahajan et al.,
+\emph{Beyond Multi-Token Prediction: Pretraining LLMs with Future Summaries}, 2026. \arxiv{2510.14751v2}.
+
+\bibitem{c84} Z. M. K. Zuhri, E. H. Fuadi and A. F. Aji,
+\emph{Predicting the Order of Upcoming Tokens Improves Language Modeling}, 2026. \arxiv{2508.19228v2}. \repo{zaydzuhri/token-order-prediction}.
+
+\bibitem{c85} H. Ding et al.,
+\emph{Fewer Truncations Improve Language Modeling}, 2024. \arxiv{2404.10830v2}.
+
+\bibitem{c86} W. Shi et al.,
+\emph{In-Context Pretraining: Language Modeling Beyond Document Boundaries}, 2024. \arxiv{2310.10638v6}.
+
+\bibitem{c87} K. Staniszewski et al.,
+\emph{Structured Packing in LLM Training Improves Long Context Utilization}, 2025. \arxiv{2312.17296v9}.
+
+\bibitem{c88} R. Higuchi et al.,
+\emph{When Does Metadata Conditioning (NOT) Work for Language Model Pre-Training? A Study with Context-Free Grammars}, 2025. \arxiv{2504.17562}.
+
+\bibitem{c89} Y. Gu et al.,
+\emph{OLMES: A Standard for Language Model Evaluations}, 2025. \href{https://aclanthology.org/2025.findings-naacl.282/}{Findings of NAACL}. \repo{allenai/olmes}.
+
+\bibitem{c90} W. Hoeffding,
+\emph{Probability inequalities for sums of bounded random variables}, Journal of the American Statistical Association \textbf{58} (1963), 13--30. \href{https://doi.org/10.1080/01621459.1963.10500830}{doi:10.1080/01621459.1963.10500830}.
+
+\end{thebibliography}
+
+\end{document}
+% Standalone checks. From the directory containing the source, run
+% sed -n 's/^%|//p' pretraining-half-budget-final.tex | python3 -
+%|# Original review and proposed large-scale schedule, Python 3.
+%|# No model training is required by these checks. SciPy is optional.
+%|def check_article():
+%|    from statistics import mean
+%|    from math import ceil, isclose, log, log2
+%|    from decimal import Decimal, ROUND_HALF_UP
+%|
+%|    # Li et al. arXiv:2212.03597v3, Tables 3, 6, 7. Exclude external case 0.
+%|    # Row i is case i minus case 1 in thousandths of a percentage point.
+%|    # First 19 entries zero-shot, then 19 ten-shot in the same order:
+%|    # HellaSwag, LAMBADA, TriviaQA, WebQs, Winogrande, PIQA, ARC-C, ARC-E,
+%|    # ANLI R1/R2/R3, OpenBookQA, RACE-h, BoolQ, COPA, RTE, WSC, MultiRC, ReCoRD.
+%|    hours = [260,257,248,257,259,248,263,260,174,171,176,130,129,131,130]
+%|    rows = [
+%|        (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+%|         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0),
+%|        (400,-800,910,240,3500,-400,200,600,1700,100,2100,-600,-1000,700,-2000,3900,5800,1050,400,
+%|         300,-1600,500,100,-700,-100,-600,1700,1800,200,500,1600,2100,2700,-2000,7200,0,1360,400),
+%|        (500,-300,630,690,2600,700,-100,1300,-900,-900,400,-400,500,100,3000,700,0,420,200,
+%|         200,-600,400,200,1500,0,600,1100,1600,-1400,-500,2200,900,-1400,3000,2500,0,-530,300),
+%|        (-100,-1400,-340,1180,1500,-600,-600,300,1800,-700,100,-1200,100,-2200,0,-2200,-1900,2100,-100,
+%|         -400,-1900,-300,1100,800,-100,-100,1200,1900,-3200,-200,1600,800,2300,0,5800,0,1050,-600),
+%|        (800,-100,650,0,3300,0,700,1500,1900,-400,200,1600,100,300,1000,1800,6800,-106,500,
+%|         300,-600,1200,800,2600,0,0,1200,1800,-700,200,3000,2200,1300,0,4700,0,-110,600),
+%|        (300,-900,-930,640,1300,700,-500,1300,0,-800,800,2200,-900,1200,5000,0,0,-106,0,
+%|         400,0,-500,700,800,800,-300,900,2900,-2500,200,2800,1000,2300,-2000,1100,0,100,200),
+%|        (2200,900,900,1770,2900,-200,-700,700,1400,-1200,300,1600,200,-500,4000,800,6800,-211,1400,
+%|         2300,1900,0,700,1300,100,0,700,2500,-2000,-800,1200,2600,3400,-3000,5100,0,310,1600),
+%|        (2400,300,550,790,2800,100,700,2700,0,-2200,2100,1600,1200,1200,3000,300,3900,1360,1000,
+%|         2700,2000,200,2000,700,1100,1800,2400,2900,-1800,200,200,2200,3200,-2000,4000,0,-530,1000),
+%|        (-1000,-2200,-850,1080,-700,-700,-900,-200,0,-3300,600,-1400,-600,-400,-1000,1000,0,-211,-500,
+%|         -1200,-2500,-900,300,-1500,-400,-500,-300,1500,-400,-1700,600,1200,2000,-2000,8000,0,-1370,-700),
+%|        (100,-600,-540,290,2600,0,-1200,-500,-1800,-500,2700,600,-1300,400,2000,700,1000,-211,-900,
+%|         -200,-1200,-600,-300,1800,500,-100,400,2700,-1500,300,800,-100,1300,1000,6500,0,-210,-300),
+%|        (1000,300,540,930,3500,900,300,-1000,300,1100,2200,1400,-200,-1400,1000,0,0,-211,700,
+%|         1000,800,-1100,200,1600,400,600,-1000,900,-2500,300,800,800,3000,0,7600,0,840,900),
+%|        (-2000,-2500,-1100,-350,1000,0,-2200,-1000,1400,-1900,-700,-2000,-900,-1200,0,5000,0,-211,-800,
+%|         -1900,-3400,-2000,-1800,-600,-300,-1100,-2000,2200,-3400,-900,1000,1000,-2000,-7000,0,0,-1370,-800),
+%|        (-1300,-2400,200,880,1500,500,-2400,0,1300,200,1700,0,-1000,-2800,3000,1400,0,630,-700,
+%|         -1500,-1900,-1500,-200,600,200,-1600,-500,1000,-2400,-1900,1000,-300,2600,-6000,8000,0,310,-600),
+%|        (-300,-700,-630,1280,1500,-900,-700,400,500,900,1800,1200,-600,-900,-1000,1000,1000,0,300,
+%|         -200,-100,-2000,-1600,1000,-100,-2300,-1800,3200,-400,1600,-200,1400,-2600,-5000,400,0,-210,800),
+%|        (200,-300,420,1820,1900,600,-1800,300,2100,-100,1900,0,-300,-500,-1000,300,0,100,300,
+%|         600,1300,-1200,300,1000,-100,-1100,-500,2600,-400,1600,-2600,100,1200,-6000,3200,0,520,300),
+%|    ]
+%|    assert len(rows)==len(hours)==15 and all(len(r)==38 for r in rows)
+%|    print("case hours   0-shot  10-shot  max_drop  n>1")
+%|    for i,(h,r) in enumerate(zip(hours,rows),1):
+%|        print(f"{i:4} {h:5} {mean(r[:19])/1000:8.2f} {mean(r[19:])/1000:8.2f}"
+%|              f" {max(0,-min(r))/1000:9.1f} {sum(v < -1000 for v in r):4}")
+%|    def frontier(penalty):
+%|        candidates = [(0,hours[0],1)]
+%|        for i,r in enumerate(rows[1:],1):
+%|            if min(sum(r[:19]),sum(r[19:])) >= 19*penalty:
+%|                candidates.append((max(0,penalty-min(r))/1000,hours[i],i+1))
+%|        out = []
+%|        for tau,h,i in sorted(candidates):
+%|            if not out or h<out[-1][1]:
+%|                out.append((tau,h,i))
+%|        return out
+%|    assert frontier(0)==[(0,260,1),(.7,259,5),(1.4,248,3),(1.8,171,10),(6,130,15)]
+%|    assert frontier(100)==[(0,260,1),(.8,259,5),(1.5,248,3),(1.9,171,10)]
+%|    print("Threshold, hours, case:",frontier(0),frontier(100))
+%|    print("Two-point factor, half-time rounding interval:",260/171,259.5/130.5,260.5/129.5)
+%|    for start in [0,19]:
+%|        a,b,c,d = [mean(r[start:start+19])/1000 for r in rows[-4:]]
+%|        print("Interaction:",d-b-c+a)
+%|
+%|    # Representative cost and source comparisons.
+%|    print("DoReMi, estimated factor:",1/(75000/200000+.08))
+%|    setup = 6*125e6*1024*1.2e9/1e20
+%|    print("DsDm setup in 1e20 FLOPs, first cost ratio, first saving:",
+%|          setup,(2+setup)/4,int(setup/(4-2))+1)
+%|    for a in ([48,26.8,26,23.5,27.7,71.5,16.2],
+%|              [47.6,27.5,26.3,26.2,22.7,74.7,13.3],
+%|              [45.2,24.8,26.3,22.2,24.3,70,12.6]):
+%|        print("PreSelect comparisons, equal columns and RACE doubled:",mean(a),(sum(a)+a[4])/8)
+%|    for s0,l0,s1,l1 in [(9.59,13.38,14.30,18.61),(58.8,61.1,60.8,63.7)]:
+%|        print("Old gap, new gap, change, cross-recipe difference:",
+%|              [round(v,2) for v in (l0-s0,l1-s1,(l1-s1)-(l0-s0),s1-l0)])
+%|    print("RegMix with and without projection:",512*(1e6+256*50432)/(25*(1e9+2048*50432)),
+%|          512*1e6/(25*1e9))
+%|    print("SuperBPE token and FLOP reductions:",1-4.46/6.09,1-2.65/3.75)
+%|    # Peng et al. Table 3, tenths of a point. HellaSwag, ARC-E, ARC-C,
+%|    # MMLU, BoolQ, OpenBookQA, PIQA, WinoGrande.
+%|    grouped = [624,663,360,328,600,420,761,596]
+%|    def points(x):
+%|        return Decimal(str(x)).quantize(Decimal("0.01"),rounding=ROUND_HALF_UP)
+%|    print("3B grouped mean:",sum(grouped)/80)
+%|    for r in ([576,606,319,312,584,366,745,565],[623,659,349,327,621,364,747,600],
+%|              [639,673,368,333,646,380,755,609]):
+%|        dif = [x-y for x,y in zip(grouped,r)]
+%|        print("Ordinary mean, change, wins, worst:",points(sum(r)/80),points(sum(dif)/80),
+%|              sum(d>0 for d in dif),min(dif)/10)
+%|    # Gao et al. Table 1, same score order as the main study design.
+%|    m = [36.3,75.7,44.1,63.8,67.3,51.2,73.4,52.6,64.2,38.5]
+%|    b = [37.1,75.2,43.2,64.1,67.7,49.8,74.7,54.9,62.8,37.8]
+%|    print("MeCo means, permitted mean and Social IQA losses:",mean(m),mean(b),
+%|          round(.5+mean(m)-mean(b),2),round(2+m[7]-b[7],2))
+%|    print("Perplexity gap, required bytes per token:",log2(13.3/12.9)/4,log2(13.3/12.9)/.01)
+%|
+%|    # 1.59B design. These are projections, separate from the small pilot.
+%|    P = 512*8192
+%|    W = 24*(2*2048**2+2*2048*512+3*2048*5504)+2048*128256
+%|    N = W+128256*2048+49*2048
+%|    assert W==1325924352 and N==1588692992
+%|    f,g,u = 57600,6000,18000
+%|    R = 4*g+u
+%|    print("Reference positions and 6ND:",P*f,6*N*P*f)
+%|    print("Stage slots and positions:",[(P*n*k,P*n) for n,k in [(g,4),(13800,1),(4200,1)]])
+%|    print("Totals and payload floor:",R*P,P*(g+u),.91*R*P)
+%|    print("Raw slot saving:",1-R/f)
+%|    print("Overhead of four projections, embedding reduction fraction:",3*2048*128256/W,4*2048/(6*W))
+%|    # Search in 100-step units. Above 250 grouped bundles even grouped
+%|    # steps alone cost more than the displayed minimum.
+%|    grid = []
+%|    for x in range(251):
+%|        y = max(3*x,ceil(160e9/(100*.91*P)-4*x))
+%|        grid.append((120*x+102*y,100*x,100*y))
+%|    best,second = sorted(grid)[:2]
+%|    assert best==(25560,g,u) and best[0]<second[0]
+%|    def rho(cg,cu,s):
+%|        return (g*cg+u*cu)/f+s
+%|    for args in [(1,1,0),(1.2,1.02,.04),(1.356,1.02,.04),(1.5,1.02,.04),(1.2,1.02,.08)]:
+%|        q = rho(*args)
+%|        print(args,"Cost fraction and factor:",q,1/q)
+%|    assert isclose(rho(1.356,1.02,.04),.5)
+%|    steps = round(f*rho(1.2,1.02,.04))
+%|    assert steps==27864
+%|    print("Maximum setup, minimum reference, shorter factor:",.5-rho(1.2,1.02,0),2*steps,50000/steps)
+%|    print("Three repeats of four profiles:",[3*n*4.24/f for n in (150,250)])
+%|    limit = round(.46*f)
+%|    max_rows = max(4*x+y for x in range(1+limit//120)
+%|                   for y in [(limit-120*x)//102] if y>=3*x)*100
+%|    assert max_rows==43400
+%|    print("Payload thresholds, primary and maximum slots:",160e9/(P*R),160e9/(P*max_rows))
+%|    print("17 pairs, full and shared setup:",17*(1+.48375),17*(1+.44375)+.04)
+%|    print("Hoeffding penalty for 17 pairs:",200*(log(20)/34)**.5)
+%|    try:
+%|        from scipy.stats import nct,t
+%|    except ImportError:
+%|        print("SciPy unavailable. Skipping noncentral t calculations.")
+%|    else:
+%|        for gap,expected in [(1,17),(.5,62)]:
+%|            for n in range(2,500):
+%|                miss = nct.cdf(t.ppf(.95,n-1),n-1,n**.5*gap)
+%|                if 15*miss<=.2:
+%|                    break
+%|            assert n==expected
+%|            print("Effect, pairs, miss, power bound:",gap,n,miss,1-15*miss)
+%|
+%|if __name__=="__main__":
+%|    check_article()
+%|
+%|
+%|# Per-run combined BPB in seed order 61, 103, 179, 257, 353, 461.
+%|# The separate replication archive recomputes these from document-level losses.
+%|def check_pilot():
+%|    from statistics import mean, stdev
+%|    cells = {
+%|        'F': [3.004766444358318, 3.021327169281484, 3.009253420817642, 3.0071962064928, 3.007788229612016, 3.0026791610189387],
+%|        'H': [3.158494793028348, 3.1651802285992003, 3.1654318327396327, 3.360878646272322, 3.4406863513545654, 3.4612107876228526],
+%|        'E': [3.217755191257632, 3.2332419990395738, 3.207836334522394, 3.5081536760195826, 3.5556391075370235, 3.236379693216137],
+%|        'EM': [3.23006141046936, 3.2385269207826344, 3.238746323537448, 3.486485967815736, 3.5848671539464343, 3.5955927249267385],
+%|        'P': [3.216928813096688, 3.2413753281164452, 3.2036109651381377, 3.465646194247787, 3.521129920280411, 3.510584160009944],
+%|        'U': [3.077727669667101, 3.116666504012205, 3.084539470689324, 3.1385425464053265, 3.1238649551429045, 3.0964560864765938],
+%|        'M': [3.08976600695715, 3.1498581703087036, 3.094450153169259, 3.1080626035659544, 3.133645685183699, 3.1340250136391905],
+%|        'G': [3.6997023528622606, 3.6550177980898235, 3.6881685424277473, 3.6565008928253513, 3.708140831364869, 3.651630831501992],
+%|        'J': [3.680442782831608, 3.6357680853388357, 3.6366629222130915, 3.6699090014239393, 3.6156780630698377, 3.670115880282304],
+%|        'Jplus': [3.613503010997483, 3.5941580113674823, 3.5597008264490912, 3.5993414453759422, 3.5523399732970358, 3.5922958930685733],
+%|        'Es': [3.29921669404617, 3.230174745591188, 3.2319447897498215, 3.516602727456445, 3.601797048326753, 3.489025003601057],
+%|        'Hs': [3.1890152767822246, 3.1840997313740234, 3.1856233003312084, 3.4409960738625673, 3.4347139677253176, 3.1746746672993162],
+%|    }
+%|    steps = {'F': (0, 1152), 'H': (0, 576), 'E': (0, 458), 'EM': (0, 458), 'P': (0, 480), 'U': (0, 840), 'M': (0, 840), 'G': (120, 360), 'J': (120, 360), 'Jplus': (150, 450), 'Es': (0, 445), 'Hs': (0, 556)}
+%|    pairs = ['J-F', 'J-E', 'J-EM', 'J-P', 'J-H', 'Jplus-H', 'Jplus-F', 'H-F', 'EM-E', 'M-U', 'J-G', 'G-U', 'J-M', 'J-G-M+U', 'J-Es', 'Jplus-Hs', 'M-F']
+%|    def cost(arm,square=False):
+%|        def step(k):
+%|            T=256//k
+%|            return 6*512*(155648+3*64*(2*T if square else T+1))
+%|        g,u=steps[arm]
+%|        return g*step(4)+u*step(1)
+%|    for k,v in cells.items():
+%|        print(k,mean(v),cost(k),cost(k)/cost('F'),cost(k,True))
+%|    for k,b,sq in [('E','J',0),('G','J',0),('Jplus','H',0),('Es','J',1),('Hs','Jplus',1)]:
+%|        assert abs(cost(k,sq)/cost(b,sq)-1)<.01
+%|    assert cost('J')==288683458560 and cost('F')==725455208448
+%|    assert 6*sum(map(cost,steps))==27563012259840
+%|    for p in pairs:
+%|        if p=='J-G-M+U':
+%|            v=[j-g-m+u for j,g,m,u in zip(*(cells[a] for a in ('J','G','M','U')))]
+%|        else:
+%|            x,y=p.split('-')
+%|            v=[a-b for a,b in zip(cells[x],cells[y])]
+%|        z=mean(v);se=stdev(v)/6**.5
+%|        h=2.570581835636305*se
+%|        upper=z+2.0150483733330233*se
+%|        print(p,z,z-h,z+h,upper,sum(x>0 for x in v))
+%|        if p=='J-F':
+%|            assert min(v)>.01 and abs(z-.642594)<1.e-6 and abs(upper-.666842)<1.e-6
+%|        if p in ['J-E','Jplus-H','J-Es','Jplus-Hs']: assert min(v)>0
+%|    for arm in ('F','E'):
+%|        x=[i-j for i,j in zip(cells['J'],cells[arm])]
+%|        omitted=[mean(x[:j]+x[j+1:]) for j in range(len(x))]
+%|        print('Leave-one-out range J vs',arm,min(omitted),max(omitted))
+%|    print('Pilot failed the prespecified BPB screen.')
+%|if __name__=='__main__':
+%|    check_pilot()

@@ -1,0 +1,216 @@
+% Standalone companion to the 40-page manuscript LLM Inference Cost per Correct Answer.
+% Compile with pdflatex twice. All tables and source links are included.
+\documentclass[11pt,a4paper]{amsart}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,booktabs,array,xcolor}
+\definecolor{link}{RGB}{25,81,120}
+\usepackage[colorlinks=true,urlcolor=link,linkcolor=link,citecolor=link,
+ pdftitle={LLM Inference Cost Rechecked},pdfauthor={ulam.ai},
+ pdfsubject={Corrections and sensitivity tests for LLM Inference Cost per Correct Answer}]{hyperref}
+\setlength{\emergencystretch}{1.2em}
+\renewcommand{\arraystretch}{1.12}
+\newcommand{\itemhead}[1]{\par\smallskip\noindent\textbf{#1.}\enspace}
+\newcommand{\pp}{\textup{pp.}}
+\newcommand{\src}[2]{\href{#1}{#2}}
+\newcommand{\arx}[2]{\href{https://arxiv.org/html/#1}{#2}}
+\newcommand{\evidence}[1]{\par\medskip\noindent{\small #1\par}}
+\newcommand{\vone}{\arx{2610.25876v1}{Li et al., v1}}
+\newcommand{\vtwo}{\arx{2610.25876v2}{Li et al., v2}}
+\newcommand{\bai}{\arx{2604.22750v4}{Bai et al., v4}}
+\raggedbottom
+\title{LLM Inference Cost Rechecked}
+\author{\protect\lowercase{ulam.ai}}
+\date{}
+\begin{document}
+\begin{abstract}
+We recheck the 40-page paper \emph{LLM Inference Cost per Correct Answer} using its printed means and selected primary sources.
+Across six mathematics benchmarks we reproduce the minimum \(2.361\)-fold gain in correct answers per response token for revised IGPO against the original 7B checkpoint.
+Against the alternative trained policy AttnPO, the gain is below two for every mixture of the same benchmarks.
+We correct the description of training, identify benchmark and accounting gaps, and specify which observations would permit a statistical certification.
+\end{abstract}
+\maketitle
+
+\section{The headline result and its baseline}
+Page numbers refer to the original paper. Let \(p_j,c_j>0\) be success probability and mean cost per assignment, including failures, for baseline \(j=0\) and candidate \(j=1\). Halving cost per correct answer requires \(M=p_1c_0/(p_0c_1)\ge2\). Check accuracy separately. No new inference runs enter this review.
+
+\itemhead{What survives (\pp~1, 3--7)}
+Theorem 1 and Corollary 2 hold for fixed class means. Fixing \(t=p_0/c_0\) at a minimizer makes \(p_1-M_*tc_1\) linear on an affine slice. A minimizing vertex of that slice lies on a vertex or edge of the original polytope. Exact pair tests give the following rounded bounds. The last column permits any mix of the six math classes alongside LiveCodeBench v6.
+\begin{center}\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+IGPO vs.\ base 7B & Equal math mix & Minimum & AIME 2025 at minimum & Coding limit\\
+\midrule
+October (v1)& \(2.803\)& \(2.316318\)& \(39.8041\%\)& \(11.447946\%\)\\
+December (v2)& \(2.975\)& \(2.361153\)& \(53.4739\%\)& \(24.334430\%\)\\
+\bottomrule
+\end{tabular*}
+\end{center}
+The rest of the minimizing math mix is GSM8K. At both coding limits the first binding mix is coding with GSM8K alone. The plotted \(11.45\%\) on p.~7 is a rounded label. At exactly that share the October ratio is \(1.9999595\). Round caps down to \(11.44\%\) and \(24.33\%\) at two decimals for the printed inputs. Under the paper's adverse rounding assumptions the revised cutoff falls to about \(23.8331\%\). These are token estimates at fixed class means.
+
+\itemhead{Correct the training account (\pp~5--6)}
+\emph{IGPO assigns training credit to reasoning steps using a learned predictor. To construct its labels, the authors suppress one step at a time through a parameter update. Keeping the preceding prefix and one proposed answer fixed, the authors measure the absolute change in that answer's mean token log probability. This measures a change in confidence. A separate evaluation grades final answers.} See \vtwo, \S3.2, equations (4)--(5). The training protocols also differ. \vone, \S5.1, describes DeepScaleR. Version 2, Appendix B.1, adds a continuation phase with \(80\%\) DeepScaleR, \(10\%\) WildSci and \(10\%\) TACO. Only mathematics receives step-based advantage rescaling in that phase. The authors report 16-gram deduplication against LiveCodeBench. The cutoff applies to the whole checkpoint. Its increase cannot isolate the effect of step credit.
+
+\itemhead{An unresolved denominator (p.~6)}
+Version 1 reports \(91.0\%\) on \src{https://huggingface.co/datasets/math-ai/amc23}{AMC23}, whose test split has 40 problems. Four equally weighted binary samples each give 160 scores. The neighboring counts, 145 and 146, give \(90.625\%\) and \(91.25\%\). Neither rounds to \(91.0\%\) to one decimal. Retain the published estimate, request the actual denominator and aggregation rule, and avoid inferring a count from it. Neither binding mixture uses AMC23.
+
+\clearpage
+\section{Stronger comparisons and model size}
+\itemhead{A uniform bound against AttnPO (\pp~6, 38)}
+At equal mathematics weights the reported \(1.26\) is correct. A stronger statement follows from \vtwo, Table 2. Use the same seven-billion-parameter backbone, with AttnPO as baseline and revised IGPO as candidate. Columns below give percent correct, mean response tokens and gains calculated directly from the rows.
+\begin{center}\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+&\multicolumn{2}{c}{AttnPO}&\multicolumn{2}{c}{IGPO}& Change & Token\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Class & Score & Tokens & Score & Tokens & (points) & \(M\)\\
+\midrule
+GSM8K          &92.4&446&92.5&228&\( +0.1\)&1.958\\
+MATH-500       &92.8&1,300&91.5&905&\( -1.3\)&1.416\\
+AMC 2023       &89.6&2,303&90.6&1,396&\( +1.0\)&1.668\\
+OlympiadBench  &68.7&2,912&69.0&2,133&\( +0.3\)&1.371\\
+AIME 2024      &57.2&5,214&55.5&4,179&\( -1.7\)&1.211\\
+AIME 2025      &38.1&5,359&41.6&5,157&\( +3.5\)&1.135\\
+\bottomrule
+\end{tabular*}
+\end{center}
+\noindent\emph{Certificate.} Write \(F(w)=2p_0(w)c_1(w)-p_1(w)c_0(w)\) with success in probability units. Its six coefficients of \(w_i^2\) have minimum \(8.794\), and its fifteen coefficients of \(w_iw_j\) for \(i<j\) have minimum \(454.033\). For example the first diagonal is \(2(0.924)(228)-(0.925)(446)=8.794\). All coefficients are strictly positive. Thus \(F>0\) on the simplex and \(M<2\) for \emph{every} mixture, including mixtures with no GSM8K. Giving IGPO the favorable rounding endpoints of \(\pm0.0005\) for probabilities and \(\pm0.5\) for lengths still gives positive minima \(6.95675\) and \(448.2995\). The equal-weight accuracy gain of \(0.317\) points hides losses exceeding one point on MATH-500 and AIME 2024. A one-point per-class tolerance fails there independently of the cost bound.
+
+\itemhead{The actual 8B versus 32B comparison (\pp~8--9)}
+The \(2.32\) on MATH-500 compares CRISP v1 with the \emph{8B} base. The \src{https://github.com/HJSang/CRISP_Reasoning_Compression}{CRISP repository} gives \(95.7\%\) versus \(95.6\%\) for compressed 8B and base 32B on MATH-500, but \(72.9\%\) versus \(80.5\%\) on AIME 2024. With AIME 2024 share \(x\), the smaller model's average deficit is \(-0.1+7.7x\) points. A one-point aggregate tolerance admits \(x\le1/7\). The same tolerance within each represented class excludes every \(x>0\). These scores do not give matched 32B costs. This comparison uses AIME 2024, distinct from the original AIME 2025 calculation.
+
+\itemhead{Sensitivity of the 1.7B versus 9B ranking (\pp~23--24)}
+Table~12 of the \src{https://arxiv.org/pdf/2612.00514v1\#page=25}{LFM3 report} averages 29 scores including three related AA-Omniscience quantities. One is a \src{https://artificialanalysis.ai/evaluations/omniscience}{signed index} that can be negative, outside the range assumed on p.~23. Allow each score its own scale and require explicit weights. Only a percent success frequency divided by 100 directly represents \(p_j\).
+\begin{center}\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Arithmetic mean of printed rows & LFM3-1.7B & Qwen3.5-9B & Difference\\
+\midrule
+All 29 as published &49.369&47.242&\( +2.128\)\\
+Keep only accuracy from AA-Omniscience &49.566&49.830&\( -0.264\)\\
+Omit all three AA-Omniscience rows &51.200&51.240&\( -0.040\)\\
+\bottomrule
+\end{tabular*}
+\end{center}
+The three contributions to the score difference are \(28.50,-6.10,40.34\), totaling \(62.74\) against \(61.70\) across all rows. Omitting them gives \((61.70-62.74)/26=-0.04\). The reversal shows sensitivity to the scoring rule. It establishes no statistical difference between the models.
+
+\itemhead{A positive control worth including (p.~10)}
+The \src{https://huggingface.co/AmareshHebbar/ShortThink_Qwen3_1.7B_GRPO}{ShortThink card} also gives TIES results for MATH-500 and GSM8K. Scores rise from \(70.0,87.5\) to \(83.0,87.8\) percent and mean lengths fall from \(3{,}958,2{,}205\) to \(2{,}204,818\). Pooling equal shares gives \(M=2.212\) against thinking mode and \(1.498\) against the concise prompt. The \src{https://huggingface.co/datasets/AmareshHebbar/ShortThink_Traces_Qwen3_1.7B/blob/main/report/HEADLINE.md}{selection report} uses the GSM8K tolerance to choose the headline model. Verify the selected checkpoint on fresh tasks before claiming retained accuracy.
+
+\clearpage
+\section{What the timing evidence supports}
+\itemhead{A missing comparator (\pp~16--18, 38)}
+The \src{https://huggingface.co/incoai/Qwen3.8-27B-DFlash2}{DFlash 2 model card} lists four paths on one H200. Table~9 compares DFlash 2 with ordinary autoregressive decoding (AR) and native multi-token prediction (MTP). It omits DSpark. For each task and concurrency take the DFlash 2 output rate divided by the largest of the three other reported rates. Below, the letter in parentheses identifies that comparator, with D for DSpark, M for MTP and A for AR. Values use the listed rates before rounding the quotients.
+\begin{center}\small
+\begin{tabular*}{.96\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+& Versus AR &\multicolumn{3}{c}{Versus fastest listed alternative}\\
+\cmidrule(l){3-5}
+Workload & 1 request & 1 request & 8 requests & 32 requests\\
+\midrule
+GSM8K    &3.43&1.274 (D)&1.277 (D)&1.276 (D)\\
+MATH-500 &3.34&1.322 (D)&1.334 (D)&1.296 (A)\\
+HumanEval&3.11&1.342 (D)&1.350 (D)&1.163 (A)\\
+MBPP     &3.29&1.389 (D)&1.363 (D)&1.251 (A)\\
+MT-Bench &2.67&1.337 (D)&1.305 (M)&1.012 (A)\\
+\bottomrule
+\end{tabular*}
+\end{center}
+For example, GSM8K at one request gives \(236.1/185.3=1.274\) to three decimals. All five single-stream ratios against AR exceed two. None of the fifteen cells doubles the fastest listed alternative. This calculation selects a comparator per cell after observing rates. A single deployable routing rule would require a separate evaluation. The rates alone do not measure correct completions per second.
+
+\itemhead{Two separate verification questions (\pp~15--18)}
+Proposition 3 proves maximal one-position agreement conditional on the revealed history. On p.~16 restrict the requirement to know the selected proposal law to verifiers using the acceptance ratio. An independent target draw can follow an available tree edge without evaluating the proposal law. For the \src{https://github.com/LukaszGawendaAI/DFlash2_Qwen3.8_3.6_27B_LlamaCPP}{community greedy replay}, mean lengths \(2{,}451\), \(2{,}323\) and \(2{,}521\) on the same 100 prompts cannot all arise from identical transcripts under identical counting. They do not identify the cause. Check per-request token IDs, precision, stopping, tokenizer and grades before treating the elapsed-time comparison as output-preserving.
+
+For \arx{2611.02501v1}{SpecPilot}, \S\S5.1--5.2, compare like splits. On the H100 single-request development benchmark, \(8.86/3.95\simeq2.24\) against stock DFlash 2 becomes \(8.86/4.82\simeq1.84\) against stock with DDTree. The separate \(2.13\) on unseen requests is against stock. A held-out gain against DDTree cannot be computed by dividing numbers from the two splits.
+
+\itemhead{When output length changes (\pp~13, 26--27)}
+The \src{https://cohere.com/blog/megakernels}{SciCode} output-rate ratio in Table~7 is \(1.269\) from the totals. Retain the correction to the reported \(1.37\). For \arx{2611.03998v1}{Dory}, label the comparison in Table~23 as four loops versus one. At equal weights across the three tasks, the \(2.279\) gain in successes per generated token becomes \(2.279(72/192)\simeq0.855\) in successes per modeled layer application. The assumed charge per layer is constant. A device-time conclusion would require measurement.
+
+\itemhead{Limits on a twofold timing claim (\pp~11--14, 20--23, 38)}
+For \src{https://arxiv.org/abs/2608.04771}{ReCo}, Table~6 gives \(M_{\rm time}=0.600(52.58)/(0.619(22.35))\simeq2.280\) against full reasoning \emph{if} accuracy and latency share task weights. Add that condition to Table~23. The accuracy losses of \(1.9\) points overall and \(9.0\) on MATH-500 both fail a one-point tolerance. The corresponding \(1.09\) against SAT also survives recomputation. In the critical-path argument on p.~13 specify a finite \emph{directed acyclic} graph. For \arx{2608.19758v1}{FlashPrefill V2}, \(t_0-2t_1=5.44\) seconds at 128K uses rounded means. Rounding each time to the nearest \(0.01\) second gives an allowance uncertainty of up to \(0.015\) second, before measurement noise. At 50 tokens per second, 271 extra tokens fit even at the adverse rounding endpoint. The printed 272 uses the central estimate.
+
+For \src{https://arxiv.org/pdf/2612.02036v1\#page=18}{SealKV, Appendix C}, the H100 test uses identical prompts of 63,144 tokens in the 64K regime. Its K4V4 decode gain is \(2.81\) at separately optimized batch sizes, \(1.45\) at batch four and \(0.91\) at batch one. Report the batch and whether prefill is charged whenever quoting the peak.
+
+\clearpage
+\section{Agent costs and missing observations}
+\itemhead{What is missing (\pp~29--30, 38)}
+Replace the last row's unconditional claim about incomplete usage in Table~23 with \emph{The reported mean drops by \(79.1\%\). Coverage of total-token records across assigned runs is unverified.} \bai, Appendix E.1, counts failures in accuracy and uses recorded usage for token means. This rule does not specify how many total-token records, if any, are missing from the four-model comparison. Missing cache breakdowns are a separate issue. Source Table~7 also sets different limits of 100 OpenHands iterations and 250 mini-SWE-agent steps. The experiment changes the entire harness.
+
+\itemhead{A correction to the sensitivity calculation}
+The bounds on p.~29 hold when \(z_j\) is the pooled mean among all recorded episodes in arm \(j\). Appendix A.3 of the source averages runs within task, then tasks, then models. Even identical coverage in every model can leave recorded runs unequally distributed across tasks. Consider two tasks with four assigned runs each. Four records for the first have mean 1 and two for the second have mean 7. The task average is 4 and coverage is \(75\%\). Their product, 3, exceeds the recorded contribution per assignment, \((4\cdot1+2\cdot7)/8=2.25\). If the two unrecorded charges are zero, 3 is an invalid lower bound.
+
+Let \(h\) index model--task pairs with assigned fractions \(w_h\), let \(r_{jh}\) be the missing fraction, \(z_{jh}\) the recorded mean and \(B_{jh}\) an enforced upper limit on each missing charge. Set the recorded contribution to zero if there is no record. If outcomes are known on every assignment, use
+\[
+ L_j=\sum_h w_h(1-r_{jh})z_{jh},\quad
+ U_j=L_j+\sum_h w_h r_{jh}B_{jh},\qquad
+ \frac{p_1L_0}{p_0U_1}\le M\le\frac{p_1U_0}{p_0L_1}.
+\]
+The bounds follow by charging each missing observation either zero or its cap, with positive denominators. The illustrative interval \([2.98,5.49]\) on p.~30 is arithmetically correct if the published means are stipulated to be pooled recorded means, or if coverage is the same across all relevant cells and the aggregation weights agree. A model-level coverage assumption alone is insufficient.
+
+\itemhead{Conflicting cache descriptions (p.~29)}
+In \bai, \S7 footnote 2 says caching was disabled for the two Claude 5 models under OpenHands. Appendix G says it was enabled but the counts were absent. Their Table~20 supplies both pricing scenarios. For GPT-6 Astra, Sonnet~5, Opus~5 and Kimi K3, the mini costs in dollars per task are \(0.47,0.21,0.34,0.36\). OpenHands costs are \(1.67,0.74,2.84,0.84\) with imputed cache shares. The second and third become \(4.09,12.01\) without the discount.
+\begin{center}\small
+\begin{tabular*}{.98\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+OpenHands scenario & Mean of four savings & Ratio of costs & Pooled saving\\
+\midrule
+Imputed shares & \(72.16\%\)& \(1.38/6.09\)& \(77.34\%\)\\
+Two models uncached & \(80.26\%\)& \(1.38/18.61\)& \(92.58\%\)\\
+\bottomrule
+\end{tabular*}
+\end{center}
+Pooling assumes equal assignments per model. The reported \(72\%\) is consistent with the first column of results. These are pricing scenarios, before correctness adjustment. The OpenHands Opus~5 resolution rate is \(95.2\%\) in source Table~10 and \(95.4\%\) in Table~20. Reconcile the cohorts before combining costs and success rates.
+
+\itemhead{A threshold sensitive to task weights (p.~31)}
+In \arx{2610.23056v1}{Guan et al., Appendix B}, three of five question-answering rows are MedQA variants. Giving GPQA, MMLU and MedQA equal weight and splitting MedQA equally changes Thought Blocks from \(74.40\%\) to \(71.74\%\) and text messaging from \(74.64\%\) to \(71.86\%\). Neither clears the illustrative \(74\%\) floor under this alternative. With the same new weights, mean times are \(8.298\) and \(37.896\) seconds. The time multiplier remains about \(4.56\) even though both policies miss the accuracy target. The last column gives the mean over the three MedQA variants. Each cell gives percent correct and seconds.
+\begin{center}\small
+\begin{tabular*}{.95\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Qwen3-14B policy & GPQA & MMLU & MedQA mean\\
+\midrule
+Thought Blocks & \(53.67 / 13.30\)& \(83.18 / 3.04\)& \(78.377 / 8.553\)\\
+Text messages & \(52.86 / 48.94\)& \(83.93 / 25.75\)& \(78.803 / 38.997\)\\
+\bottomrule
+\end{tabular*}
+\end{center}
+
+\clearpage
+\section{Proof conditions and statistical evidence}
+\itemhead{Complete the fixed-cost criterion (p.~27)}
+Let \(F_j\) be preparation cost, \(N\ge1\) the integer assignment count and \(k>0\) the target multiplier. Put \(A=c_0/p_0-kc_1/p_1\) and \(B=kF_1/p_1-F_0/p_0\). The paper correctly obtains \(NA\ge B\). Its rule to round up \(B/A\) needs a positive-integer restriction, and the case \(A<0\) can impose an \emph{upper} limit.
+\begin{center}\small
+\begin{tabular*}{.91\linewidth}{@{\extracolsep{\fill}}ll@{}}
+\toprule
+Condition & All feasible positive integers\\
+\midrule
+\(A>0\) & \(N\ge \max\{1,\lceil B/A\rceil\}\)\\
+\(A=0\) & Every \(N\) if \(B\le0\), otherwise none\\
+\(A<0\) & \(1\le N\le\lfloor B/A\rfloor\), empty if the upper limit is below 1\\
+\bottomrule
+\end{tabular*}
+\end{center}
+For example, \(A=-2\) and \(B=-5\) allow \(N=1,2\) only. Both numerical examples in the paper, 1.2 million and 7.2 million assignments, remain correct.
+
+\itemhead{Revise the data requirement (\pp~34--37)}
+Equation (7) is valid with the stated independent block design, bounded charges and a fixed sample size. Its paired quality statistic satisfies
+\(\widehat\Delta=n^{-1}\sum_{i=1}^{n}(Y_{1i}-Y_{0i})=\bar Y_1-\bar Y_0\)
+for aligned equal-size blocks. This identity does not require the individual pair histories to be released. Replace the first two sentences about the Table~2 estimates on p.~37 with the following.
+
+\begin{quote}\small
+The Table 2 mathematics estimates pass the twofold response-token test. The tables alone do not establish the independent block design, common weights, sample sizes and enforceable bounds needed for a population claim under (7). Counts of paired regressions and gains would permit the sharper binary test. We could not verify a public release of the corresponding IGPO weights.
+\end{quote}
+In the proof on p.~35, the binomial probabilities to sum are the \emph{point masses} over the initial segment of counts with cumulative probability below \(\beta\). Their sum equals the cumulative probability at the last such count, or zero for an empty segment. This justifies the stated coverage. The synthetic calculation in Table~21 yields a lower multiplier of \(2.19293\) and a one-sided upper regression probability of \(0.004595\). These numbers describe the constructed example.
+
+\itemhead{What the same test could certify}
+As a sensitivity exercise only, suppose 30 independent questions form the blocks for AIME 2025, with repeated samples averaged within question. Use the \(16{,}384\)-token cap in \vtwo, Appendix B.2, and the six-class version of (7) with \(m=s=6\) and \(\alpha=0.05\). Ignoring rounding, \(e=\sqrt{\log(600)/60}\simeq0.32652\). The paired accuracy lower bound is \(0.045-2e\simeq-0.608\). The multiplier lower bound on this class is
+\((0.416-e)(11140-16384e)/[(0.371+e)(5157+16384e)]\simeq0.071\).
+This single class prevents certification by (7) in the hypothetical design. Such a low bound reflects the conservatism of the test. The actual exam need not be a random sample. Repeating a question 128 times does not turn it into 128 independently sampled questions.
+
+\itemhead{A reproducible decision (\pp~36--38)}
+Fix the independent unit, sample counts, tolerances, tested alternatives and stopping rule before observing results. Repeated interim checks require a prespecified error budget across checks or a time-uniform procedure. Record the system identifier, engine build, hardware, sampling settings, cost caps, arrival, first token, completion and stop reason. For a service deadline, count timeouts and cancellations as misses even if the request terminates early. Keep actual resource charges. Evaluate the original and trained checkpoints with and without drafting on the same held-out tasks. This would test the unresolved joint claim about time per success and retained accuracy.
+
+\itemhead{Other checks}
+The online softmax merge in Lemma~4 and the perturbation bound in Proposition~5 hold under the stated assumptions. Proposition~6 gives the fractional routing optimum with fixed costs and independent within-group randomization. Recomputing Table~20 gives \(2.274\) under the aggregate floor and \(1.854\) with the per-group floors.
+
+\evidence{Run \texttt{python3 check\_inference\_cost.py} with Python 3.9 or later for the numerical checks. The script uses the standard library and transcribed inputs. The links above point to selected primary sources.}
+\end{document}

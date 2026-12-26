@@ -1,0 +1,1637 @@
+% Standalone manuscript. Run pdflatex twice (once more if requested).
+% The tables, vector graphics and bibliography are all in this source.
+\documentclass[11pt,a4paper]{amsart}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{mathtools,amssymb,booktabs,etoolbox}
+\usepackage{tikz}
+\usepackage{hyperref}
+\definecolor{ink}{HTML}{153E58}
+\definecolor{teal}{HTML}{006F71}
+\definecolor{rust}{HTML}{AA4C23}
+\hypersetup{colorlinks=true,linkcolor=ink,citecolor=ink,urlcolor=teal,
+  pdftitle={Compute Multipliers for Language Model Pretraining},
+  pdfauthor={ulam.ai},
+  pdfsubject={Cost at matched quality, partial identification and experimental design}}
+% Preserve the spelling of the author name and the title on the first page.
+\makeatletter
+\patchcmd{\@setauthors}{\MakeUppercase{\authors}}{\authors}{}{}
+\patchcmd{\@settitle}{\uppercasenonmath\@title}{}{}{}
+\patchcmd{\@settitle}{\bfseries}{\large\bfseries}{}{}
+\patchcmd{\@setauthors}{\footnotesize}{\small}{}{}
+\makeatother
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}[theorem]{Proposition}
+\newcommand{\KL}{\operatorname{KL}}
+\newcommand{\clip}{\operatorname{clip}}
+\newcommand{\eff}{\mathrm{eff}}
+\renewcommand{\arraystretch}{1.13}
+\setlength{\emergencystretch}{1.6em}
+\setcounter{topnumber}{1}
+\renewcommand{\topfraction}{.90}
+\renewcommand{\bottomfraction}{.8}
+\renewcommand{\textfraction}{.10}
+\renewcommand{\floatpagefraction}{.75}
+\clubpenalty=6000
+\widowpenalty=6000
+\raggedbottom
+
+\title[Compute Multipliers for Language Model Pretraining]{Compute Multipliers for Language Model Pretraining}
+\author{ulam.ai}
+\date{December 21, 2026}
+
+\begin{document}
+\begin{abstract}
+A compute multiplier compares the costs of two training recipes at a common quality target.
+We bound its variation and show that, under separate measurement bounds and convexity, at most three
+recipes suffice to witness an incompatibility among prescribed log-cost shifts on a common interval.
+A linear program for repeated binary experiments at a fixed target quantifies the uncertainty that
+persists under bounded errors.
+At rounding precision, 120 published terminal losses yield 16 optimizer comparisons compatible with
+a constant token ratio, eight requiring variation and three incompatible with convexity.
+At a loss tolerance of 0.005, all 27 separately admit a constant, yet on a second training path the
+largest multiplier in floating-point operations exceeds the smallest by at least 11.2\% under the
+stated shape and cost assumptions.
+We derive separate cost and time requirements for tenfold and hundredfold improvements and propose
+experiments to test them.
+\end{abstract}
+\maketitle
+\markboth{ulam.ai}{COMPUTE MULTIPLIERS FOR LANGUAGE MODEL PRETRAINING}
+
+\section{The cost of attaining a target}\label{sec:question}
+
+Consider a 520-million-parameter language model. At four times a reference token budget, Wen et
+al.\ \cite[Tables 11 and 32]{wen} report validation loss 2.958 for AdamW. Muon reaches 3.002 at
+twice the budget and 2.945 at four times. Suppose Muon costs 10\% more per token. To match the AdamW
+run at its price, Muon must reach its loss by budget $4/1.10$. At the printed central values,
+monotonicity places the crossing
+between two and four and leaves the decision open. Convexity of terminal loss in log budget puts the
+curve below the chord through the two measurements. If each loss can differ from its report by at
+most $\varepsilon$, the largest possible excess of Muon's loss at the proposed budget over the
+reference loss is
+$2.945+0.057\log_2(1.10)+\varepsilon-(2.958-\varepsilon)$.
+Thus Muon strictly improves on the reference for every admissible pair precisely when
+$\varepsilon<(0.013-0.057\log_2(1.10))/2\simeq0.00258115$. The bound is sharp because the measured
+piecewise linear curves are convex and translating one up and the other down by $\varepsilon$
+attains it. At 1.2 billion parameters the corresponding gap is
+$0.047\log_2(1.10)-0.007+2\varepsilon$. There the break-even radius is only $0.000269$ to three
+significant figures, smaller than half a unit in the last printed decimal. At rounding precision,
+only the smaller model has a guaranteed saving under this price premium.
+
+To state what one can infer more generally, let $r$ index a training recipe and let $\mathcal Z_r$
+be the set of runs it permits. A run $z$ specifies model size, data, horizon, optimizer settings and
+schedule, including any rule for tuning. Let $L_r(z)$ be its terminal loss on a fixed evaluation
+distribution and $c_r(z)>0$ its cost in one specified unit. For a stochastic procedure these can be
+population means over a declared source of randomness. A reliability requirement would use a
+different acceptance rule, such as a bound on the probability of missing the target. For a loss
+threshold $y$ define
+\begin{equation}\label{eq:cost}
+ C_r(y)=\inf\{c_r(z):z\in\mathcal Z_r,\ L_r(z)\le y\},
+ \qquad M_{0r}(y)=C_0(y)/C_r(y).
+\end{equation}
+An empty set costs $+\infty$. An infimum promises an achievable budget only if attained, as on the
+finite menus and continuous bracketed paths below. We form ratios at positive finite costs. A
+multiplier of two saves
+half the baseline cost, since the fraction saved is $1-1/M_{0r}$. A comparison to a particular
+purchased run fixes the numerator at its bill and may use its uncertain loss as the target. In
+\eqref{eq:cost} both recipes can instead seek the cheapest run meeting a common fixed threshold. A
+frontier optimized over sizes, a prescribed path through sizes and a series of horizons at one size
+specify different sets $\mathcal Z_r$. A checkpoint from a longer schedule qualifies only if the
+stopping rule permits it. A token ratio translates directly to a cost ratio when both recipes face
+the same constant price per token.
+
+Fixed-quality comparisons have a long history. MLPerf measures time to a target \cite[Section
+3.2]{mlperf}, Ho et al.\ \cite{ho} estimate historical changes in compute requirements, and Gundlach
+et al.\ \cite[Section 2 and Appendix J]{gundlach} explicitly allow gains to depend on scale. On an
+invertible reference path their compute-indexed gain can be written as $M_{01}(L_0(C))$, where
+$L_0(C)$ is reference loss at cost $C$. Wen et al.\ \cite[Section 3.3]{wen} invert a fitted AdamW
+power law. Karypis et al.\ \cite[Section 4.2 and Appendix A.2]{lerope} use interpolation and study
+its sensitivity. The same horizontal distance on a log axis defines response-dependent relative
+potency \cite{dinse}. Across tokenizers we would score the same documents in a common unit such as
+bits per byte, match context coverage in bytes and charge for vocabulary costs \cite{tao,token}.
+Floating-point operations (FLOPs), accelerator-hours, expenditure and elapsed time can rank recipes
+differently. A comparison should state the hardware allocation, counting convention and treatment of
+data, tuning, failed runs, validation and deployment.
+
+The mathematical ingredients also have precedents. Durfee et al.\ \cite{durfee} treat fitting with
+first- and second-order constraints, Chiang et al.\ \cite{chiang} use linear programming for
+inference under shape restrictions, and Mohr and van Rijn \cite[near Eq.~7]{mohr} check whether one
+convex learning curve can meet an entire sequence of intervals. Learning curves need not have this
+shape \cite{viering}. Our question is whether several uncertain \emph{inverse} curves can sustain
+the same horizontal separation or an interaction over an interval, using a single baseline wherever
+it recurs. We give an exact test of compatibility, a separate worst-case test and counterexamples
+distinguishing their conclusions. We then reduce adaptive, error-bounded comparisons to an ordered
+partition and a finite linear program, quantifying the uncertainty that further comparisons cannot
+remove. These are the methodological contributions we propose. We give the scaling-law, amortization
+and replay calculations as conditional applications. Our empirical results are reanalyses of
+published observations and fits. We trained no new language models.
+
+\section{What a finite table identifies}\label{sec:identification}
+
+On a continuous training path write $x=\log C$ in a fixed common cost unit and let $f_r(x)$ denote
+loss at terminal log cost
+$x$. Logarithms are natural unless a base is shown. Assume that the observations measure a
+continuous strictly decreasing path whose inverse is $g_r(y)=\log C_r(y)$. On a reoptimized frontier
+the observations would have to measure that frontier. A suboptimal run at a given cost supplies only
+a one-sided feasibility statement. A discrete menu can instead be enumerated as in
+Section~\ref{sec:evidence}. On the continuous path we require all secant slopes of $g_r$ to be at
+most $-\eta$ for a fixed $\eta>0$. This limits the maximum loss drop per unit log cost to $1/\eta$.
+We optionally require convexity on this log-cost scale. A decreasing function and its decreasing
+inverse have the same
+convexity property, since the secant slopes are reciprocals in reverse interval order. Convexity
+here means that additional units of log cost yield weakly smaller reductions in loss. It can fail at
+a change of schedule or preferred model size.
+
+Allow observation $i$ of arm $r$ to lie in the rectangle $[x^-_{ri},x^+_{ri}]\times[l_{ri},u_{ri}]$
+in log cost and loss. A known cost has $x^-_{ri}=x^+_{ri}$. Require a nonempty compact target
+interval $I$ inside every $[\min_i u_{ri},\max_i l_{ri}]$, so that measured losses bracket each
+target even at the adverse ends of their boxes. Assume each inverse is continuous on the compact
+hull of its loss bounds. For computation take the sorted union $y_1<\cdots<y_K$ of all loss
+endpoints and the endpoints of $I$. Let $G_{rk}$ be a candidate value at $y_k$ and write
+$G_r(y_k)=G_{rk}$. With $s_{rk}=(G_{r,k+1}-G_{rk})/(y_{k+1}-y_k)$, impose
+\begin{equation}\label{eq:boxes}
+ G_r(u_{ri})\le x^+_{ri},\quad G_r(l_{ri})\ge x^-_{ri},\quad
+ s_{rk}\le-\eta,\quad s_{rk}\le s_{r,k+1}\ \text{if convexity is imposed}.
+\end{equation}
+Use the slope inequalities wherever the indicated indices exist. For a decreasing continuous curve
+the first two inequalities say exactly that its image of the loss interval intersects the log-cost
+interval. The boxes permit arbitrary choices within each rectangle. Shared measurement errors can
+require additional constraints. The common knot grid is a convenience. A feasible polygon can be
+extended to unused outer knots by continuing its end slopes, and we draw no empirical conclusions
+from those extensions. For a row with only one distinct loss endpoint use slope $-\eta$ on any
+extension. When varying costs must coincide across recipes, introduce a shared unknown $x_i$ in its
+allowed interval and replace the first two inequalities by $G_r(u_{ri})\le x_i\le G_r(l_{ri})$ for
+each such recipe.
+
+For real weights define $H(y)=\sum_r v_rg_r(y)$. It is invariant to a common change of cost units
+exactly when $\sum_r v_r=0$. Weights $(1,-1)$ give $\log M_{01}$. For two
+interventions use arms $00,10,01,11$ in that order, with a bit indicating the presence of the
+corresponding intervention. The joint multiplier divided by the product of the two gains measured
+against the same baseline is $R=C_{10}C_{01}/(C_{00}C_{11})$. Thus $v=(-1,1,1,-1)$ gives $\log R$.
+Multiplying gains conditional on applying the first intervention already gives
+$(C_{00}/C_{10})(C_{10}/C_{11})=C_{00}/C_{11}$ by cancellation, regardless of $R$. To test a
+constant contrast let
+\begin{equation}\label{eq:lp}
+ d_*=\min_{\substack{G,t,d\\d\ge0}}d
+ \quad\text{subject to \eqref{eq:boxes} and}\quad
+ -d\le\sum_r v_rG_{rk}-t\le d\quad(y_k\in I).
+\end{equation}
+Here $G$ and $t$ are unrestricted in sign. To test multiplication fix $t=0$. An infeasible system
+\eqref{eq:boxes} diagnoses incompatibility with the shape or measurement assumptions before any
+comparison.
+
+\begin{theorem}[Least possible variation]\label{thm:least}
+Suppose \eqref{eq:boxes} is feasible. With $t$ free, the smallest attainable value of
+$\bigl(\max_{y\in I} e^{H(y)}\bigr)/\bigl(\min_{y\in I} e^{H(y)}\bigr)$ is $\exp(2d_*)$. With $t$
+prescribed, $d_*$ is the smallest attainable $\sup_I|H-t|$. Setting $d=0$ and minimizing and
+maximizing $t$ gives the full interval of compatible log constants if one exists. For a singleton
+$I$ the same program gives sharp pointwise bounds.
+\end{theorem}
+\begin{proof}
+Sample each admissible curve at knots in its domain and extend the sampled polygon as above. This
+gives feasible knot values with $d=\sup_I|H-t|$. Conversely, linearly
+interpolate each feasible row on the common grid. The slopes enforce the specified shape and the
+image of each measured loss interval intersects its cost box. On every segment in $I$, the absolute
+deviation of the affine contrast from $t$ is bounded by the larger endpoint deviation. The finite
+and continuous problems therefore have identical optima. A finite linear program attains a bounded
+optimum on a nonempty polyhedron, and the contrast is bounded on $I$ by bracketing. Projection onto
+$t$ gives an interval. For fixed curves the best constant is the midpoint of the extreme contrast
+values and the deviation is half their difference. Exponentiation proves the ratio formula.
+\end{proof}
+
+A separate fit at each loss can hide an inconsistency even if one tests every loss. Take $I=[1,2]$,
+$0<\eta\le1$ and exact observations in $(y,g)$ coordinates. For arm zero take $(0,3),(1,2),(3,0)$
+and for arm one take $(0,7),(3,-2),(4,-4)$. Convexity forces $g_0(y)=3-y$ on $[0,3]$ by equality at
+the interior point of a chord. For any one $y\in I$, arm one can pass through $(y,3-y)$ because
+$4-2y\le3-y\le7-3y$ makes the three successive slopes nondecreasing. Hence every pointwise contrast
+interval contains zero. Yet the last measured slope of arm one is $-2$, so on $I$ every secant of
+$g_0-g_1$ has slope at least one. Interpolating arm one through $(1,2)$ attains a contrast range of
+one. The least possible factor span is $e$, even though every singleton permits parity. With $r$
+arms and $n$ observations, the program uses $rK+2$ unknowns and $O(rK+n)$ inequalities.  A related
+exact-data interpolation bound for decreasing convex functions occurs in Bertsimas and Popescu
+\cite[Theorem 4]{bp}. For the local cost calculation, let $a_i$ be the baseline losses at costs
+$2^i$ and
+$b_i=a_i-a_{i+1}>0$ be nonincreasing. Suppose a challenger attains $y=a_i-\Delta$ at $2^i$, with
+$0<\Delta<b_i$. Inserting the baseline crossing at log-base-two cost $i+h$ requires
+$b_{i-1}\ge\Delta/h\ge(b_i-\Delta)/(1-h)\ge b_{i+1}$. These inequalities suffice by linear
+interpolation. Thus in the closure as $\eta\downarrow0$,
+\begin{equation}\label{eq:adjacent}
+ \max\left\{0,\frac{\Delta}{b_{i-1}},1-\frac{b_i-\Delta}{b_{i+1}}\right\}
+ \le h=\log_2 M_{01}(y)\le\frac{\Delta}{b_i},
+\end{equation}
+omitting terms with missing neighbors. For a positive $\eta$, also require the original data to meet
+the slope restriction and both new log-cost increments to be at least $\eta$ times the associated
+loss drops. In base two this means $h\ge\eta\Delta/\log 2$ and $1-h\ge\eta(b_i-\Delta)/\log 2$.
+Interpolation on the baseline chord returns the largest
+compatible gain here. When both costs require interpolation, dividing two upper bounds has no such
+interpretation. A target past the last measured loss may have no finite upper cost bound and should
+be reported as censored.
+
+
+The quantifier changes when a practitioner wants to rely on a proposed multiplier $m$. For a factor
+tolerance $\rho\ge1$ this requires $m/\rho\le e^{H(y)}\le m\rho$ for \emph{every} feasible family
+and every $y\in I$. Equation~\eqref{eq:lp} finds the most favorable family. Simply maximizing its
+slack $d$ is meaningless. D\"umbgen \cite[Section 4.2]{dumbgen} gives the greatest convex minorant
+and the lower envelope of extrapolated chords for shape-restricted bands. We specialize that
+construction to a slope floor and one-sided constraints at different loss thresholds, then optimize
+signed contrasts across targets. The next test requires uncoupled convex
+arms, that is, when any feasible curve from one arm can be combined with any feasible curve from
+each other arm. First suppress the arm index and put $h(y)=g(y)+\eta y$, $L_i=x_i^-+\eta l_i$ and
+$U_i=x_i^++\eta u_i$. The transformed curve is convex and nonincreasing, with $h(l_i)\ge L_i$ and
+$h(u_i)\le U_i$.
+
+\begin{theorem}[Uniform bounds]\label{thm:all}
+For one feasible convex arm and a bracketed target $y$, the greatest and least possible values of
+$h(y)$ are respectively
+\begin{align}
+ B(y)&=\min\left\{\sum_j\lambda_jU_j:\lambda_j\ge0,\ \sum_j\lambda_j=1,\
+                       \sum_j\lambda_ju_j\le y\right\},\label{eq:upper}\\
+ A(y)&=\max\left(\{L_i:l_i\ge y\}\ \cup\
+ \left\{L_i+(y-l_i)\frac{L_i-U_j}{l_i-u_j}:
+ l_i\ne u_j,\ (y-l_i)(u_j-l_i)\le0\right\}\right).\label{eq:lower}
+\end{align}
+One admissible curve attains $B$ simultaneously throughout the bracketed interval. With uncoupled
+arms, the pointwise upper bound for $H$ uses $B_r(y)-\eta y$ for positive weights and $A_r(y)-\eta
+y$ for negative weights. Reversing these choices gives the lower bound. Their supremum and infimum
+over $I$ give the sharp uniform bounds.
+\end{theorem}
+\begin{proof}
+For any feasible weights, monotonicity and convexity give
+$h(y)\le h(\sum_j\lambda_j u_j)\le\sum_j\lambda_j h(u_j)\le\sum_j\lambda_jU_j$.
+On $y\ge\min_j u_j$ the minimum is nonincreasing by nesting of feasible sets and convex by mixing
+minimizers. It satisfies all upper constraints by using one atom at a time. It dominates every
+feasible $h$ and hence meets all lower constraints in its domain. An extreme minimizing weight
+vector has at most two nonzero coordinates, since three positive coordinates allow a nonzero
+perturbation preserving both the sum and the weighted location. With two coordinates the location
+constraint must bind, by the same argument with only the sum fixed. Thus $B$ is piecewise affine,
+formed from preceding constant bounds and chords between bracketing upper points. The finite chord
+description is continuous at the left endpoint as well, since any limiting minimizing weights there
+must be supported at that endpoint and a singleton there remains available to its right. Extend the
+curve to the left from $\min_j u_j$ with a sufficiently negative slope to satisfy every earlier
+lower bound and preserve convexity. This proves joint attainability of the upper curve.
+
+Insert an extra upper constraint $h(y)\le z$. The new greatest curve must still dominate each lower
+datum. Among its possible extreme combinations, only the singleton at $y$ and chords containing
+$(y,z)$ can impose new restrictions. The singleton gives $z\ge L_i$ when $l_i\ge y$. If $l_i$ lies
+between $y$ and $u_j$ with $l_i\ne u_j$, requiring the new chord at $l_i$ to exceed or equal $L_i$
+gives exactly the second lower bound in \eqref{eq:lower}. Coincident upper locations add only
+singleton restrictions. The greatest-curve construction proves sufficiency, so the least admissible
+$z$ is attained. Finally, separate optimization in each uncoupled arm gives the asserted pointwise
+extrema. Taking the supremum over curves and targets in either order gives the same uniform bound.
+\end{proof}
+
+To implement the test, in each open interval between consecutive knots list the affine candidates
+for each minimum and maximum. Their membership is fixed on that interval. Split at pairwise
+intersections of candidates within each list. The extreme contrasts are affine on the resulting
+pieces, so evaluate both one-sided limits at their ends and the actual values at all knots. If the
+resulting global infimum and supremum are $H_-,H_+$, the narrowest factor covering every family
+about a specified $m$ is $\exp\{\max(H_+-\log m,\log m-H_-)\}$. The best such center has $\log
+m=(H_++H_-)/2$. The two extreme values can come from different families. For example, give each of
+four arms exact data $(g(0),\ldots,g(3))=(5,2,0,-1)$, with $\eta\le1$ and $I=[1,2]$. At $y=1+z$ the
+upper and lower curves on $0\le z\le1$ are $2-2z$ and $\max(2-3z,1-z)$ by the two neighboring
+slopes. All four arms can coincide, yet the four-arm contrast can attain $\pm1$ at the midpoint
+despite vanishing at both ends. Testing only the original knots is exact for Theorem~\ref{thm:least}
+and can miss the worst case in Theorem~\ref{thm:all}.
+
+A stronger test is available when the claim is that several multipliers are constant against the
+same reference on one interval. Suppose each arm is subject only to its own box and slope
+constraints in \eqref{eq:boxes}, including convexity. Add a prescribed shift $t_r$ to each $h_r$,
+hence to all its lower and upper values, and ask whether the shifted paths can coincide on $I$. With
+$t_0=0$ these shifts are proposed log multipliers. Constraints outside $I$ still affect the answer.
+
+\begin{theorem}[A witness involving at most three recipes]\label{thm:three}
+Let $I$ be bracketed and of positive length. For fixed shifts the curves can agree on $I$ if and
+only if every subfamily of at most three can agree there with the same shifts. The full set of
+compatible shift vectors is the intersection of finitely many linear half-spaces, each involving at
+most three recipes. Three is necessary in general.
+\end{theorem}
+\begin{proof}
+Pool all shifted upper data and form the greatest convex nonincreasing minorant $B$ by
+\eqref{eq:upper}, initially ignoring lower bounds. Any common shifted restriction $h$ satisfies
+$h\le B$ on $I$. Indeed at an interior point a supporting line of $h$ is a supporting line of every
+arm there, because all agree on a neighborhood and their slopes are ordered by convexity. Its slope
+is nonpositive. This line lies below every upper datum, so \eqref{eq:upper} bounds its value.
+Continuity gives the endpoint inequalities. Between successive upper locations $B$ is a minimum of a
+fixed list of affine functions, hence concave there as well as convex. Thus the endpoints of $I$ and
+all upper locations inside $I$ form a grid $V$ on which $B$ is determined by linear interpolation.
+
+For each arm $r$ augment its own upper data by $(v,B(v))$ for every $v\in V$. Its greatest minorant
+$B_r$ coincides with $B$ throughout $I$. In fact $B$ itself obeys these upper constraints, after a
+steep left extension if necessary, while convexity forces $B_r$ below each successive chord of $B$
+on $V$. Any possible solution respects the augmented upper constraints by the first paragraph. Hence
+a solution exists precisely when each $B_r$ dominates its own lower data, allowing the left
+extensions of Theorem~\ref{thm:all}. In that case the $B_r$ provide a solution.
+
+At a lower datum inside $I$, compare its value with every pooled singleton or chord in
+\eqref{eq:upper}. Outside $I$, use the corresponding augmented list for that arm. A chord bracketing
+an exterior datum can use at most one added point. Replace its ordinate $B(v)$ by each candidate
+pooled singleton or chord at $v$ in turn. This is equivalent because that ordinate enters with a
+nonnegative coefficient and is the minimum over the list. Each inequality now involves the arm
+providing the lower bound and at most two other arms. All locations are fixed, so the inequalities
+are affine in the shifts. A failed inequality remains a contradiction for the arms named in it,
+since those same upper bounds are available to that subfamily. Conversely, any common solution
+restricts to each subfamily.
+
+Three arms can be necessary even with all shifts zero. Put $\eta=1$, $I=[0,2]$ and constrain the
+inverse values at $0,1,2$ to $[4,6],[1,3],[0,2]$, respectively. Arm A also fixes the middle value at
+3, B the first at 4 and C the last at 0. The triples $(4,3,2),(6,3,0),(4,2,0)$ give piecewise linear
+witnesses for AB, AC and BC. The three pointwise intervals therefore intersect at every target,
+since pairwise intersecting intervals on a line have a common point. Simultaneous equality would
+force $(4,3,0)$, whose successive slopes $-1,-3$ violate convexity. \end{proof}
+
+For two arms fixing $t_0=0$ leaves scalar half-lines to intersect. When all data locations are in
+$I$, overlap of the two shifted pointwise intervals at each data endpoint even suffices. For a lower
+datum of arm one, overlap there handles any bound using only arm-two uppers. For a mixed chord,
+overlap at the arm-two upper location supplies an arm-one curve below that upper bound as well as
+its own. Convexity then bounds the lower datum by the chord. Interchange the arms to finish. The
+earlier pointwise counterexample uses data outside $I$. With unknown shifts all inequalities have to
+hold for \emph{one} vector. Separately refitting a vector per triple or changing the comparison
+intervals falls outside this criterion.
+
+The bounds are deterministic. If all boxes jointly cover the true means with probability at least
+$1-\delta$ and the path assumptions hold, the bounds cover the true contrasts with at least that
+probability. For example, freeze the recipes before confirmation and estimate $J$ cell means from
+independent runs within each cell. If the run variance in cell $i$ is at most a known $\sigma_i^2$
+and there are $n_i$ runs, the radius $\sigma_i\sqrt{J/(n_i\delta)}$ suffices. Indeed the variance of
+the mean is at most $\sigma_i^2/n_i$, so Markov's inequality applied to squared error gives an
+exceedance probability at most $\delta/J$ per cell. Summing these probabilities
+requires no independence across cells. This conservative construction needs valid variance bounds.
+A cell known to have zero variance needs no allowance. Rounding precision and a pilot variance
+estimate alone do not provide valid variance bounds. The existential interval for a constant covers
+a true constant only under constancy. Otherwise the optimized minimum span is a lower bound for the
+actual span. Adaptive sampling requires simultaneous validity over the possible queries or
+independent confirmation.
+
+\section{Evidence from published training tables}\label{sec:evidence}
+
+Our targeted review through December 21, 2026 selected three complementary datasets
+for fixed-size comparisons, paths through sizes and multiple quality criteria. We analyze each
+on its own evaluation distribution. Give reported loss $a_{ri}$ the interval
+$[l_{ri},u_{ri}]=[a_{ri}-\varepsilon,a_{ri}+\varepsilon]$. Throughout each tolerance sweep fix
+\mbox{$I=[\max_r\min_i a_{ri}+m,\min_r\max_i a_{ri}-m]$}, trimming each edge by $m=0.005$
+unless stated otherwise. We choose the interval once per pair to keep the target set fixed
+as the error allowance grows. Comparisons across pairs can use different intervals.
+For the reported pairs this interval is nonempty and bracketed for $\varepsilon\le m$. We use $\eta=10^{-3}$ per
+unit loss and treat printed costs as exact except in the cost sensitivity calculation below. We
+solved \eqref{eq:boxes}--\eqref{eq:lp} with HiGHS, using primal and dual feasibility tolerances
+$10^{-9}$, merging loss knots at twelve decimal places and testing constant feasibility with $d$
+fixed to zero. To avoid large coefficients, multiply each adjacent slope comparison by the product
+of its two step lengths divided by their sum. Tables~\ref{tab:wen} and~\ref{tab:ren} give the
+inputs. We also solved the comparisons using a second representation,
+$g_r(y)=c_r-\eta y+\sum_{j=2}^K w_{rj}(y_j-y)_+$ with $w_{rj}\ge0$ and $(v)_+=\max(v,0)$. These
+hinges encode the nonnegative slope increments, the last coefficient allowing a final slope below
+$-\eta$. For monotonicity alone use nonnegative decrements at the knots after subtracting the
+required trend. The two implementations agreed on feasibility and to within $10^{-7}$ in span and
+compatible factor endpoints over 304 settings (28 Wen pairs at five tolerances and two Ren pairs at
+six, each with and without convexity). The Wen tolerances are $0,0.0005,0.001,0.002,0.005$ and Ren
+adds $0.00005$. Monotonicity alone always retains the slope floor. Intersecting scalar half-lines by
+Theorem~\ref{thm:three} without an optimizer reproduced all 152 convex feasibility decisions for a
+constant and all 96 nonempty intervals to within $10^{-10}$ in the factor endpoints.
+
+\begin{table}[tb]
+\caption{Terminal C4 losses from Wen et al.\ \cite[Tables 6--35]{wen}, in thousandths. Each group
+runs from one to eight reference budgets. The last column gives the three classifications against
+AdamW in increasing size order for convex curves at $\varepsilon=0.0005$. C admits constancy, V
+requires variation and F fails the shape test.}\label{tab:wen}
+\centering\small
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}l*{12}{r}c@{}}
+\toprule
+&\multicolumn{4}{c}{130M}&\multicolumn{4}{c}{300M}&\multicolumn{4}{c}{520M}&\\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}\cmidrule(lr){10-13}
+Optimizer&1&2&4&8&1&2&4&8&1&2&4&8&Test\\
+\midrule
+AdamW&3529&3409&3322&3262&3264&3166&3094&3043&3110&3023&2958&2913&---\\
+Mars&3537&3396&3323&3247&3249&3158&3097&3040&3101&3015&2955&2906&FVC\\
+Muon&3464&3369&3296&3240&3224&3143&3079&3032&3073&3002&2945&2900&CCC\\
+Lion&3552&3409&3331&3252&3268&3170&3100&3046&3108&3029&2965&2915&VCV\\
+NAdamW&3531&3394&3319&3251&3248&3160&3090&3039&3100&3013&2955&2907&VCV\\
+Kron&3492&3389&3307&3239&3244&3151&3083&3031&3084&3009&2946&2900&CCC\\
+Scion&3477&3379&3302&3246&3232&3152&3086&3039&3080&3007&2952&2904&CCV\\
+Cautious&3535&3403&3334&3253&3260&3165&3094&3043&3100&3017&2956&2910&FCC\\
+SOAP&3487&3376&3295&3240&5437&3147&3082&3030&3079&3004&2957&2899&CVF\\
+Adam-Mini&3542&3416&3328&3266&3272&3178&3103&3049&3112&3027&2966&2912&CCV\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The first panel contains the 120 terminal C4 English validation losses in Appendix B.4, Tables 6--35
+of Wen et al.\ \cite{wen}. One
+reference budget is 20 tokens per non-embedding parameter, using the nominal ratios in their Section
+3.1 to avoid distortions from rounded token counts. Their training text mixes three corpora with a
+Llama 3 tokenizer. They tune by staged coordinate descent.
+We compare each alternative with AdamW at the same size, using separately scheduled runs. A
+supplementary comparison at 1.2B uses transferred settings, the first configurations in Tables
+160--163 and 172--175 of \cite{wen}. Its AdamW losses are $(2.905,2.836,2.787,2.752)$ and its Muon
+losses are $(2.891,2.827,2.780,2.748)$. We exclude these and the extended horizons of their Appendix
+F from the primary counts. As a local check, in the 130M column at four budgets, $a_i=3.322$,
+$y=3.296$, $b_{i-1}=0.087$ and $b_i=0.060$ in \eqref{eq:adjacent}. The interval for the token
+multiplier using exact losses is $[1.230,1.350]$ after rounding. Adding the AdamW loss 3.207 at
+sixteen budgets \cite[Table 176]{wen} raises the lower endpoint to $2^{1-0.034/0.055}=1.303$ to
+three decimals, conditional on comparable schedules.
+
+At rounding precision, 16 comparisons admit a constant multiplier, eight require variation and three
+fail the convexity assumption. The minimum spans for the eight range from 1.013 to 1.094. The counts
+in the same order are $(10,13,4)$ for exact printed values, $(17,8,2)$ at $\varepsilon=0.001$,
+$(20,5,2)$ at 0.002 and $(27,0,0)$ at 0.005. Dropping convexity at rounding precision gives
+$(24,3,0)$. At that precision trims $m=0.0005,0.005,0.010,0.020$ yield respectively 14, 16, 17 and
+18 compatible constants under convexity. Changing $\eta$ to $10^{-4}$ leaves the primary
+classifications unchanged. Raising it to $10^{-2}$ makes the 300M SOAP comparison require variation
+even at $\varepsilon=0.005$. These are sensitivity results. The studies do not provide joint
+uncertainty estimates for the underlying tuned curves.
+
+One entry deserves particular scrutiny. Wen et al.\ report 5.437 in Table 28 for the shortest 300M
+SOAP run and 3.231 in the first configuration of Table 80. The evaluation and tuning tables serve
+different purposes and their first configurations can differ elsewhere too. We consistently take the
+evaluation tables as primary. Omitting that comparison gives $(16,7,3)$ at rounding precision, while
+replacing just 5.437 by 3.231 gives $(17,7,3)$. For a second sensitivity check we use first configurations
+from the tuning tables \cite[Tables 48, 76, 79--80, 141, 148--150, 152, 155 and
+158--159]{wen} wherever they differ from the main panel, retaining the two unmatched cells (130M
+Cautious at four budgets and 520M NAdamW at one). In the units of Table~\ref{tab:wen}, the twelve
+changes are Muon
+520M at 8 to 2906, Lion 130M at 2 to 3414, Kron 300M at $(2,4,8)$ to $(3157,3090,3074)$, Kron 520M
+at 4 to 2950, SOAP 130M at $(1,8)$ to $(3483,3239)$, SOAP 300M at $(1,4)$ to $(3231,3084)$ and SOAP
+520M at $(4,8)$ to $(2944,2906)$. This yields $(17,8,2)$. Changing the extraction rule changes the recipe being
+compared. We cannot resolve the cause of the discrepancy from the tables alone.
+
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[font=\footnotesize,line join=round]
+% Left panel. The horizontal coordinate is 1000 times (loss - 2.918).
+% The vertical coordinate is the natural logarithm of the multiplier.
+\begin{scope}[x=.043cm,y=8cm]
+\node[anchor=west,font=\small\bfseries] at (-13,.535) {A.\quad 520M, all admissible pairs};
+\fill[teal!11] (0,-.008752)--(27.5,.126027)--(39.5,.145926)--(62.5,.063290)
+ --(84.5,.157533)--(104.5,.195253)--(150,.146668)--(150,.338602)
+ --(139.4988,.422257)--(105.5,.272308)--(83.5,.234604)--(50.0714,.269261)
+ --(40.5,.220547)--(26.5,.215646)--(0,.307136)--cycle;
+\foreach \p/\q in {0/1.0,.09531/1.1,.18232/1.2,.26236/1.3,.33647/1.4,.40547/1.5}{
+ \draw[black!20,thin] (0,\p)--(150,\p);
+ \node[left] at (0,\p) {\q};}
+\draw[ink,thin] (0,-.03)--(0,.464);
+\foreach \p/\q in {2/2.92,42/2.96,82/3.00,122/3.04,150/3.068}
+ {\draw[black!55] (\p,-.024)--(\p,-.032);\node[below] at (\p,-.035) {\q};}
+\draw[teal,thick] (0,-.008752)--(27.5,.126027)--(39.5,.145926)--(62.5,.063290)
+ --(84.5,.157533)--(104.5,.195253)--(150,.146668);
+\draw[teal,thick] (0,.307136)--(26.5,.215646)--(40.5,.220547)--(50.0714,.269261)
+ --(83.5,.234604)--(105.5,.272308)--(139.4988,.422257)--(150,.338602);
+\fill[rust!75] (0,.195253) rectangle (150,.215646);
+\fill[teal] (139.4988,.422257) circle (1.45pt);
+\node[above left,teal,inner sep=2pt] at (139.4988,.422257) {1.525};
+\node at (75,-.126) {Target C4 loss};
+\end{scope}
+\begin{scope}[xshift=9.1cm,x=11cm,y=1cm]
+\node[anchor=west,font=\small\bfseries] at (-.111,4.28) {B.\quad Compatible constants};
+\foreach \p/\q in {0/1.0,.1/1.1,.2/1.2,.3/1.3,.4/1.4,.5/1.5}{
+ \draw[black!20,thin] (\p,-.05)--(\p,3.71);
+ \node[below] at (\p,-.28) {\q};}
+\foreach \r/\n/\a/\b/\c/\d in {3.23/130M/.32917/.36604/.24469/.48938,2.34/300M/.20715/.24291/.11767/.37395,1.45/520M/.21562/.24066/.11337/.39177,.56/1.2B/0.09252/.15195/-.01464/.27264}{
+ \node[left] at (-.018,\r) {\n};
+ \draw[teal,line width=1.1pt] (\c,\r)--(\d,\r);
+ \draw[teal] (\c,\r) ++(0,-.063)--++(0,.126) (\d,\r) ++(0,-.063)--++(0,.126);
+ \draw[rust,line width=3pt] (\a,\r)--(\b,\r);}
+\node at (.25,-1.008) {AdamW/Muon token ratio};
+\end{scope}
+\end{tikzpicture}
+\caption{Muon compared with AdamW. Panel A gives pointwise token ratios on a log scale at
+$\varepsilon=0.0005$. The dark horizontal strip marks constants feasible throughout the interval.
+Panel B shows the latter sets by size on a linear scale. Thick bars use rounding precision and thin
+bars use $\varepsilon=0.005$. The 1.2B runs use transferred settings.}\label{fig:wen}
+\end{figure}
+
+For Muon the compatible constant token ratios in order of increasing size are $[1.329,1.366]$,
+$[1.207,1.243]$, $[1.216,1.241]$ and $[1.093,1.152]$ at rounding precision. The middle ranges
+overlap, the first and third are disjoint, and the four have a common value at $\varepsilon=0.005$
+(Figure~\ref{fig:wen}). Constancy within a size need not transfer across sizes. Even at 520M alone,
+the uniform bounds of Theorem~\ref{thm:all} over $[2.918,3.068]$ are $[0.9913,1.5254]$ at rounding
+precision and $[0.8441,1.7606]$ at 0.005. For the former the maximum occurs near $y=3.057499$, where
+two lower bounds for Muon intersect. With $\lambda=\log 2$ these are
+$\lambda(3.059-3\varepsilon-y)/(0.057-2\varepsilon)$ and $\eta(3.073-\varepsilon-y)$. The AdamW
+upper bound there is $\lambda(3.110+\varepsilon-y)/0.087$. Checking only the data and interval knots
+would return an upper log ratio of 0.3386 instead of 0.4223. A narrow set of compatible constants
+therefore coexists with considerable uncertainty about the multiplier at an individual target.
+
+There is also a shared-baseline problem. At 130M both Muon and Kron admit constant ratios against
+AdamW, the latter in $[1.136,1.180]$. If both held for one AdamW curve, their quotient $C_{\rm
+Kron}/C_{\rm Muon}$ would be constant on the intersection $[3.267,3.459]$. Write log costs in base
+two. At loss 3.3885, Kron needs at least one unit of log cost, while the chord through Muon's upper
+loss endpoints gives at most $(3.4645-3.3885)/0.095=0.8$. At loss 3.2955, Muon needs at least two
+units, while Kron needs at most $2+0.012/0.068=2+3/17$. The span of their ratio is therefore at
+least $2^{1/5-3/17}=2^{2/85}\simeq1.01644$, which the linear program attains to the shown precision.
+Thus two successful pairwise fits can contradict each other. A joint claim requires a single row of
+variables for the shared arm in \eqref{eq:boxes} and a separate constant for each proposed contrast.
+This distinction persists at $\varepsilon=0.005$. Retain each pair's original interval and minimize
+one common $d$ in \eqref{eq:lp} with nine free centers and a single AdamW row per size. The smallest
+possible \emph{largest} factor span across the nine comparisons is 1 at 130M, 1.02398 at 300M and 1
+at 520M. At 300M, removing SOAP or substituting just 3.231 for 5.437 brings it back to 1. The joint
+contradiction at the wider tolerance thus depends on the disputed cell.
+
+At 520M the following contradiction survives all twelve changes. Compare AdamW, Mars and Muon on the
+\emph{same} $I=[2.918,3.068]$ at rounding precision. Write their inverse log budgets in base two as
+$A,B,C$, so the slope floor is $\eta/\log 2$. If $A=B+m=C+u$ throughout $I$, the three pairwise
+programs require $m\in[0.08140,0.08333]$, $u\in[0.28169,0.31111]$ and $u-m\in[0.16901,0.22449]$
+(rounded). The numbers $(m,u)=(0.082,0.290)$ satisfy all three tests. Yet no such triple of curves
+exists, even allowing the shifts to vary within these sets. We can determine exactly when the
+contradiction disappears.
+
+Measure losses in thousandths and write $\delta=1000\varepsilon$ and $d=2\delta$. Use $s_A=0$,
+$s_B=m$, $s_C=u$. For each recipe $r$, let $r_i$ denote the upper loss endpoint in
+Table~\ref{tab:wen} at budget $2^i$, paired with shifted log cost $i+s_r$. For instance
+$B_1=(3015+\delta,1+m)$. At $\delta=0.5$ and $(m,u)=(0.082,0.290)$ the polygons joining $B_3 A_2 B_1
+B_0$, $A_3 A_2 C_1 C_0$ and $B_3 B_2 C_1 B_1 C_0$ in order witness the three pairwise fits, with the
+endpoint extensions described below. At each interior lower loss endpoint, a supporting line to the
+common shifted inverse must lie below every upper point, including those outside $I$. At the AdamW
+lower endpoint $3023-\delta$, comparison to the chord $B_1 C_0$ gives $(50+d)m+(8-d)u\ge 8-d$. At
+the Mars and Muon lower endpoints $2955-\delta$ and $2945-\delta$, comparison to $B_3 A_2$ gives
+$(49-d)m\le3+d$ and $52u\le(13+d)(1+m)$, respectively. For $0\le d\le2$ substitution requires
+$(50+d)(3+d)+(8-d)(13+d)\ge(8-d)(49-d)$, or $-138+105d-d^2\ge0$. This fails at $d=1$.
+
+At the smaller root of $-138+105d-d^2=0$ set $m=(3+d)/(49-d)$ and $u=(13+d)/(49-d)$. On
+$[2918,3068]$ take the polygon through $B_3,A_2,B_1,C_0$, restricted to this interval. For each
+recipe join the left and right ends to its own outer points $r_3$ and $r_0$, continue linearly as
+needed, and subtract its shift. To check the construction, the three central slopes are
+approximately $-0.02098,-0.01595,-0.01362$. The outer slopes on the left are at most the first,
+those on the right are at least the last and all are below $-0.008$, stronger than the required
+$-\eta/(1000\log 2)$. The three lower comparisons bind, $A_2$ and $B_1$ are vertices and the two
+values at $3002\pm\delta$ bracket $1+u$ ($1.2982<1.3006<1.3194$). This verifies all inner boxes.
+Nested boxes at fixed $I$ give the sharp threshold
+$\varepsilon_*=(105-\sqrt{10473})/4000\simeq0.00066558$. The only changed cell among these three
+recipes is the Muon loss at eight budgets. Moving it from 2900 to 2906 leaves all three necessary
+inequalities unchanged and steepens a left extension already steeper than the first common segment.
+The joint threshold therefore persists. It measures sensitivity to the specified error model, with
+no sampling interpretation.
+
+\begin{table}[t]
+\caption{All dense path losses from Ren et al.\ \cite[Table 12]{ren}. Each column is a separately
+trained depth at 50 tokens per parameter. The cost row gives reported model training FLOPs in units of
+$10^{19}$.}\label{tab:ren}
+\centering\small
+\begin{tabular*}{.9\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Depth & 8&12&16&20&24\\
+Cost & 2.14&14.9&65.9&219&596\\
+\midrule
+Muon &2.4777&2.2257&2.0671&1.9591&1.8785\\
+MuonH with HyperP &2.4804&2.2192&2.0526&1.9311&1.8365\\
+MuonH &2.4845&2.2099&2.0500&1.9558&1.9015\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The second panel, Table~\ref{tab:ren}, measures a path through model sizes. Ren et
+al.\ \cite[Section 4.5, Tables 12--13]{ren} tune at depth eight and transfer settings across scales.
+We compare MuonH with HyperP and MuonH separately against Muon with $\mu$P++ transfer and
+inverse-width weight decay. The source counts embeddings, the language-model head and attention.
+These are comparisons of complete recipes. At rounding precision
+$\varepsilon=0.00005$, the minimum spans are respectively 1.345 and 1.142. At $\varepsilon=0.005$
+they fall to 1.112 and 1.000. Without convexity both comparisons permit a constant at rounding
+precision. With exact printed losses, the pointwise HyperP multiplier is between 1.027 and 1.103 at
+loss 2.20 and between 1.373 and 1.456 at 1.92. For MuonH alone at 1.92 a log-linear interpolation
+gives 0.840, while the full interval $[0.798,1.030]$ includes parity. The best reported HyperP loss
+of 1.8365 lies beyond Muon's last observation at 1.8785. Quoting the Muon cost at that target
+requires extrapolation.
+
+One can verify the 11.2\% lower bound on variation without a solver. Let $C_1,\ldots,C_5$ be the
+five printed costs and use $\varepsilon=0.005$. At $y=1.9361$ the HyperP recipe meets the target by
+$C_4$. Muon at $C_4$ is at least 1.9541, and its preceding loss drop is at most
+$2.0721-1.9541=0.118$. Convexity bounds the next drop per log FLOP by that preceding rate. Thus
+$M(1.9361)\ge(C_4/C_3)^{0.018/0.118}\simeq1.20105$. At $y=2.4727$ the chord through the first two
+upper Muon loss endpoints bounds its log cost by $\log C_1+(0.010/0.252)\log(C_2/C_1)$. The HyperP
+loss at $C_1$ is at least 2.4754, so its log cost at this target is at least $\log C_1+0.0027\eta$.
+Consequently $M(2.4727)\le(C_2/C_1)^{0.010/0.252}\exp(-0.0027\eta)\simeq1.08005$. Dividing yields
+1.11203 to five decimals, also the numerical minimum over $[1.8835,2.4727]$. The percentage
+describes variation across targets. It gives no guaranteed percentage saving at a particular target.
+
+The bound depends on which targets and costs are held fixed. Increasing $m$ to 0.010, 0.020, 0.050
+and 0.100 gives minimum spans 1.070, 1.029, 1.029 and 1.000 at $\varepsilon=0.005$. Alternatively,
+keeping the original interval and admitting independent cost rounding by half a last printed unit,
+the five cost radii in Table~\ref{tab:ren}'s units are $(0.005,0.05,0.05,0.5,0.5)$. Taking logs
+after adding and subtracting these radii reduces 1.112 to 1.101 and the rounding-only loss result
+from 1.345 to 1.330. Requiring the same true log cost at each depth for the two recipes instead
+gives 1.1113 and 1.3396 respectively. With independent $\pm3\%$ cost allowances at
+$\varepsilon=0.005$ the span can fall to 1, whereas with common cost errors it is at least 1.099 to
+three decimals. The interval definition and the dependence of cost errors matter more here than
+solver precision. Liu et al.\ \cite[Figure 1(a), Section 3.2 and Table 3]{liu} estimate that Muon
+needs about 52\% of AdamW's FLOPs along their fitted dense-model path. Qiu et al.\ \cite[Figure 6,
+Appendix H.2]{qiu} report factors near $1.4$ across 190M--1.4B models on FineWeb using another
+transfer rule. They interpolate in log loss and log cost, extrapolate at the edges and omit the
+optimizer transform in that comparison. These differences in the path, price and evaluation
+distribution preclude a single causal interpretation.
+
+As an internal diagnostic, delete each interior budget in turn, retaining the reported loss as an
+uncertain query. Invert the remaining data at the upper and lower query endpoints for the smallest
+and largest log cost. Compare that interval with the entire gap between adjacent retained log
+budgets. At rounding precision the median ratio of widths is 0.225 for the 60 deletions in
+Table~\ref{tab:wen} and 0.114 for the nine in Table~\ref{tab:ren}. The intervals contain the deleted
+cost in 54 and nine cases, respectively. Containment is equivalent to feasibility of the original
+full curve. Indeed the feasible triples of inverse values at the query endpoints and the intervening
+log cost form a convex polyhedron under the two crossing inequalities, so their cost projection
+fills the interval. Both deletions fail for each of the three F entries of Table~\ref{tab:wen}.
+These checks measure internal consistency and cannot estimate independent predictive coverage.
+
+For a point comparison let the error factor be $\exp(\operatorname{median}|\log(\widehat C/C)|)$.
+Interpolation linear in log cost using the central losses gives 1.105 and 1.164 respectively. The
+three retained Wen points also permit an exact fit of $E+KC^{-p}$ with $p,K>0$ and $E\ge0$. If their
+successive log-cost gaps are $h,k$ and loss drops are $d_1,d_2$, solve
+$d_1/d_2=(e^{ph}-1)/(1-e^{-pk})$. The right side increases strictly from $h/k$ to infinity, since
+its log derivative is $h/(1-e^{-ph})-k/(e^{pk}-1)>0$ by $1-e^{-ph}<ph$ and $e^{pk}-1>pk$. The excess
+over $E$ at the middle retained point is $d_1/(e^{ph}-1)$, determining $E$ and $K$. All 60 fits have
+admissible floors and invert at the queried losses. They give a median error factor of 1.019. A
+useful point predictor can thus outperform simple interpolation while still giving no protection
+against uncertainty about the curve family.
+
+
+\begin{table}[tb]
+\caption{FLAME-MoE results \cite[Table 3]{flame}. Costs are estimated training FLOPs in units of
+$10^{18}$. D denotes dense and M denotes mixture of experts. Scores are percentages. The final
+column uses the published mean, which can differ slightly from the mean of rounded
+entries.}\label{tab:flame}
+\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rlrrrrrrr@{}}
+\toprule
+Cost& Type&ARC-E&ARC-C&OpenBookQA&HellaSwag&PIQA&WinoGrande&Mean\\
+\midrule
+1&D&32.66&21.93&24.60&25.88&55.82&49.49&35.06\\
+3&D&37.54&20.65&24.40&26.32&58.32&50.43&36.28\\
+6&D&43.18&20.99&27.80&27.69&60.23&49.17&38.18\\
+20&D&48.02&24.15&29.40&32.37&63.98&51.30&41.54\\
+30&D&50.46&25.68&29.40&33.53&63.87&50.99&42.32\\
+80&D&54.84&25.68&29.40&37.76&66.54&52.57&44.47\\
+240&D&60.35&30.20&33.60&46.53&68.44&51.78&48.48\\
+\midrule
+1&M&36.07&22.35&24.60&25.82&56.15&49.49&35.75\\
+3&M&42.17&21.50&26.60&27.90&61.37&52.41&38.66\\
+6&M&46.51&24.06&27.00&31.03&62.40&52.01&40.50\\
+20&M&51.98&24.74&30.20&35.67&66.76&50.36&43.29\\
+30&M&54.76&28.41&31.00&39.36&68.06&50.59&45.36\\
+80&M&59.55&28.84&32.00&45.36&69.86&51.30&47.82\\
+240&M&64.69&31.74&35.00&53.04&72.36&53.59&51.74\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The choice of quality measure can have a larger effect than the interpolation method. For
+Table~\ref{tab:flame} fix a dense reference with mean $\bar q^0$ and task scores $q_j^0$. In each
+family choose the cheapest \emph{single} row with reported mean at least $\bar q^0$ and largest
+shortfall $\max_j(q_j^0-q_j)\le\delta$ in percentage points. Enumerating rows allows nonmonotone
+task performance and prevents combining different task winners into a fictitious model. At the
+80-unit reference the mean requirement alone admits the 30-unit routed model. Its WinoGrande deficit
+is 1.98 points. For the 80-unit routed model the deficit is 1.27 points, and the 240-unit model
+beats all six thresholds. Hence the dense-to-routed cost ratio is $1/3$ for $0\le\delta<1.27$, one
+for $1.27\le\delta<1.98$, and $8/3$ for $\delta\ge1.98$. The cost here is the source's
+active-parameter FLOP proxy \cite[Eq.~6]{flame}. Rounding the two task scores by up to 0.005
+percentage points each can move either switch by 0.01 points, even before accounting for task
+sampling or seed variation. In order of increasing dense cost, the mean-only ratios
+are $(1,1,2,1,3/2,8/3,1)$, falling to $(1/6,1,3/10,1/4,3/8,1/3,1)$ at zero shortfall. If a
+continuous increasing mean curve were justified, interpolation in log cost at 44.47\% would give a
+multiplier of $80/[20(30/20)^{(44.47-43.29)/(45.36-43.29)}]\simeq3.175$ against the fixed dense run.
+Monotonicity alone gives the wider bracket $[80/30,80/20]$. Neither construction establishes that a
+run at an untested allocation exists.
+
+\section{Allocation, ceilings and the composition of gains}\label{sec:allocate}
+
+A parametric model can explain why a multiplier changes with the target. Consider the dense scaling
+law $L=E+AN^{-\alpha}+BD^{-\beta}$ with cost $cND$, where $N,D>0$ denote continuously variable
+parameters and processed tokens and $A,B,c,\alpha,\beta>0$ \cite[Eq.~2]{hoffmann}. With a
+non-embedding parameter count, $c\simeq6$ is the usual dense FLOP approximation \cite[Section
+2.1]{kaplan}. It can miss substantial attention and
+output costs. The illustrative exponents $0.34$ and $0.28$ in Hoffmann et
+al.\ \cite[Eq.~10]{hoffmann} are rounded estimates sensitive to fitting and counting conventions
+\cite{replication,pearce}.
+For a target $y>E$ put $S=y-E$, $\gamma^{-1}=\alpha^{-1}+\beta^{-1}$ and $w=\beta/(\alpha+\beta)$.
+Any optimum has binding loss since otherwise a small reduction in $N$ would save cost. Write
+$u=AN^{-\alpha}/S$, so $BD^{-\beta}=(1-u)S$. Direct substitution gives
+\begin{equation}\label{eq:allocation}
+ C(u)=c\left(\frac{A}{uS}\right)^{1/\alpha}
+          \left(\frac{B}{(1-u)S}\right)^{1/\beta},\qquad
+ \log\frac{C(u)}{C(w)}=\frac{\KL(w\Vert u)}{\gamma}.
+\end{equation}
+Here $\KL(w\Vert u)=w\log(w/u)+(1-w)\log((1-w)/(1-u))$ is the divergence between Bernoulli
+distributions. The identity follows from $w/\gamma=1/\alpha$ and $(1-w)/\gamma=1/\beta$. The log
+cost has positive second derivative $1/(\alpha u^2)+1/(\beta(1-u)^2)$, has zero first derivative at
+$w$ and diverges at both endpoints. Thus $w$ gives the unique interior optimum.
+
+With a shared floor and exponents, the interior multiplier is
+$(c_0/c_1)(A_0/A_1)^{1/\alpha}(B_0/B_1)^{1/\beta}$, as in Chu, Pai and Ma \cite[Appendix E.1,
+Proposition 3]{nest}. More generally the optimized cost in arm $r$ is a positive constant times
+$(y-E_r)^{-1/\gamma_r}$. Hence the derivative of $\log M$ is
+$1/[\gamma_1(y-E_1)]-1/[\gamma_0(y-E_0)]$. It vanishes throughout an interval of positive length
+precisely when $\gamma_0=\gamma_1$ and $E_0=E_1$, by equating coefficients after cross
+multiplication. The individual exponents need not agree. At fixed $N$, by contrast, the required
+$D_r$ is $[B_r/(y-E_r-A_rN^{-\alpha_r})]^{1/\beta_r}$ if the denominator is positive and is
+unattainable at finite cost otherwise. A change in the model-size term alone can produce an
+arbitrarily large token ratio near one fixed-size floor.
+
+A third case is a prescribed path $D=\kappa_r N$, relevant to Table~\ref{tab:ren} only to the extent
+that $c_rND$ approximates its costs. Following the distinction in \cite[Appendix E.3]{nest}, take
+common $\alpha,\beta$ and define $P_r=A_r(c_r\kappa_r)^{\alpha/2}$ and
+$Q_r=B_r(c_r/\kappa_r)^{\beta/2}$. Then $L_r(C)=E_r+P_r C^{-\alpha/2}+Q_r C^{-\beta/2}$. For
+$\alpha\ne\beta$, a constant ratio $m$ on a nondegenerate interval requires and suffices that
+$E_0=E_1$ and $(P_0/P_1)^{2/\alpha}=(Q_0/Q_1)^{2/\beta}=m$. Indeed $L_0(mC)=L_1(C)$ equates
+coefficients of three linearly independent functions. Differentiating the difference once and twice
+in $\log C$ gives a nonsingular system for the two power coefficients. When $\alpha=\beta$, combine
+$P_r+Q_r$ into one coefficient. The fixed-path and reoptimized criteria are therefore different even
+within the same loss model.
+
+Even knowing the entire interior cost curve cannot identify the cause of an improvement. Replacing
+$(A,B)$ by $(Aq^\alpha,Bq^{-\beta})$ for $q>0$ leaves every optimum cost unchanged and multiplies
+the optimal size by $q$ and tokens by $1/q$. Observing both allocations instead identifies the
+separate coefficients when the exponents and floor are known. Replacing $D$ by $\mu D$ changes $B$
+to $B\mu^{-\beta}$, so a genuine effective-data factor contributes $\mu$ once. Volkova et
+al.\ \cite[Eq.~3, Tables 3--4]{volkova} directly fit effective-size and effective-data factors.
+Their Muon pairs imply $0.96(2.08)\simeq2.00$ and $1.02(1.41)\simeq1.44$ for OLMo-2 and LLaMa
+respectively under equal prices and interior optimization. Even modest errors can matter. If true
+excess loss throughout the uncapped allocation domain is between $1-\xi$ and $1+\xi$ times modeled
+excess, $0\le\xi<1$, the true cost
+lies between modeled costs for excess targets $S/(1-\xi)$ and $S/(1+\xi)$. With common $\gamma$, the
+absolute log-multiplier error is at most $\gamma^{-1}\log[(1+\xi)/(1-\xi)]$. For a hypothetical $\gamma=0.17$ and
+$\xi=0.05$ the resulting factor is about 1.80.
+
+\begin{proposition}[Cost of a ceiling]\label{prop:cap}
+Impose $N\le\bar N$, $D\le\bar D$ with positive, possibly infinite ceilings. Write $a=A\bar
+N^{-\alpha}/S$, $b=1-B\bar D^{-\beta}/S$. A finite run exists exactly when
+$[a,b]\cap(0,1)\ne\varnothing$, equivalently $a\le b$, $a<1$ and $b>0$. In this case
+the log penalty relative to the interior optimum is $P=\KL(w\Vert\hat u)/\gamma$, where $\hat
+u=\min\{b,\max\{a,w\}\}$. For four feasible arms, even with arm-specific exponents and floors,
+\begin{equation}\label{eq:cap}
+ \log R_{\rm cap}=\log R_{\rm int}+P_{10}+P_{01}-P_{00}-P_{11}.
+\end{equation}
+\end{proposition}
+\begin{proof}
+On the binding loss surface the ceilings require $u\in[a,b]\cap(0,1)$. Each share in this
+intersection gives positive finite $N,D$ by \eqref{eq:allocation}, and a feasible allocation with
+slack can be reduced to the binding surface. Both endpoints 0 and 1 are excluded because they
+require an infinite resource. For example, with $A=B=S=\alpha=\beta=1$, $\bar N=\infty$ and $\bar
+D=1$, one has $a=b=0$ but $1/N+1/D>1$ at every allowed finite allocation. For finite ceilings,
+equality $a=b$ strictly between 0 and 1 is feasible. Strict convexity places
+its constrained minimum at the projection $\hat u$ of $w$ onto the feasible interval. Substitute
+\eqref{eq:allocation} into the four costs of $R$ and collect log penalties.
+\end{proof}
+
+For example, take $\alpha=\beta=1/2$, no data ceiling and baseline $a=0.8$. Let each of two
+interventions divide $A$ by 1.6, with the two factors multiplying exactly. Each alone brings $a$ to
+$0.5=w$, where the penalty vanishes. The baseline penalty factor is
+$[0.25/(0.8\cdot0.2)]^2=2.44140625$. Each individual gain is $1.6^2$ times that factor, or 6.25. The
+joint gain is 16. The product 39.0625 counts relief from the same ceiling twice. To isolate this
+effect experimentally, repeat the four arms over a larger eligible set, record the minimizing $N,D$
+and test whether the fitted surfaces predict the new allocations. Equation~\eqref{eq:cap} needs the
+counterfactual interior optima. Four capped costs alone cannot separate allocation effects from
+changes in the loss surfaces. A ceiling on unique text is a ceiling on $D$ only when every processed
+token must be fresh.
+
+
+Two contrasts illustrate the distinction between estimated costs and a reconstructed optimum. Bal et
+al.\ \cite[Table 13 and Appendices C.6, D.5]{eslm} estimate costs to validation log-perplexity 2.60
+at 124M
+parameters. In units of $10^{17}$ FLOPs the baseline, token shaping, instance selection and combined
+variants cost $(1.679,1.647,1.429,1.404)$. The individual product is 1.1978, the joint gain 1.1959
+and $R=0.9984$. The joint ESLM-CVaR recipe also changes selection, so these rows do not constitute a
+clean factorial experiment. Even before sampling uncertainty, allowing each printed cost to move
+independently by 0.0005 gives $R\in[0.99710,0.99971]$ to five decimals by taking opposite numerator
+and denominator extremes. In a
+historical comparison with an LSTM reference, Gundlach et al.\ \cite[Section 3.1]{gundlach} find a
+joint gain of 7.9 for a modern Transformer at loss 5.3 against a product of 21.7 including the
+architectural transition. Neither value determines the interaction in a new
+factorial experiment.
+
+Wang et al.\ \cite[Eq.~2, Table 6]{smelt} instead fit surfaces on 72 sparse endpoints per
+architecture. Four scales and three sparsity settings each have six branches sharing a training
+prefix. The 72 endpoints are therefore dependent. Their fitted loss is $E+A(1-s)^bF^{-a}+KD^{-c}$
+with FLOPs per token $F$ including attention, cost $FD$ and compute-equivalent sparsity
+$s=1-(F/F_0)(N_0/N)$ relative to the corresponding dense control (total non-embedding count $N$). In
+the order $(E,A,K,a,b,c)$ their baseline coefficients are
+$(1.4439,1366,1975000,0.3703,0.1530,0.6594)$ and their looped SMELT coefficients are
+$(1.4493,1963,5264000,0.3892,0.1460,0.7011)$. Change architecture in the first bit and sparsity from
+0.85 to 0.97 in the second. These are chosen abscissae near grid levels. Substituting $F$ for $N$
+and $A(1-s)^b$ for $A$ in
+\eqref{eq:allocation}, with unit cost coefficient and exponents $a,c$, gives
+$(C_{00},C_{10},C_{01},C_{11})\simeq(2.034,1.788,1.046,0.977)\times10^{20}$ FLOPs at loss 1.90.
+Within an architecture the optimal cost is proportional to $(1-s)^{b/a}$, so the sparsity multiplier
+is $5^{b/a}$. The joint gain is 2.081 against a product of 2.213. Their ratio
+$R=5^{0.1460/0.3892-0.1530/0.3703}\simeq0.9406$ is independent of the target under these fits. They
+imply per-token costs $(3.718,3.417,1.912,1.868)\times10^9$ FLOPs and token counts
+$(54.71,52.31,54.71,52.31)\times10^9$ in the same order. The continuous optima need not be
+realizable configurations or locally supported by training runs.
+
+To assess the sign, suppose that at both sparsities the loss surface in architecture $j$ has uniform
+additive error bounded by $e_j<S_j=y-E_j$. Each true cost lies between fitted costs at $y+e_j$ and
+$y-e_j$. With $p_j=1/a_j+1/c_j$ and one cost per architecture on either side of $R$, this yields
+\begin{equation}\label{eq:error}
+ |\log R_{\rm true}-\log R_{\rm fit}|
+ \le\sum_{j=0}^1 p_j\log\frac{S_j+e_j}{S_j-e_j}.
+\end{equation}
+Constant shifts of opposite signs in numerator and denominator arms attain the two extremes. At loss
+1.90 the right side of \eqref{eq:error} increases to $|\log R_{\rm fit}|$ at a common radius of
+approximately 0.0016906. Using the reported fit root mean square errors 0.00554 and 0.00952 as
+illustrative radii gives $R\in[0.717,1.234]$. Varying just the four printed $a,b$ coefficients
+independently by 0.00005 gives $[0.94004,0.94115]$ to five decimals by monotonicity of $b/a$. Root
+mean square errors are empirical summaries and cannot establish uniform bounds. A constant error
+shared across sparsities within each architecture instead
+cancels exactly. The dependence structure can decide whether a claim about interaction survives.
+
+The physical cost of the same training work introduces another source of interaction. Weight
+operations by their shares of baseline time, and let $r_A,r_B$ be residual time fractions that
+multiply locally under two changes. Then $R=\mathbb E[r_A]\mathbb E[r_B]/\mathbb E[r_A r_B]$, so the
+sign of their covariance determines which way the product errs. Split the work into equal halves.
+Halving either half alone gives $4/3$. Halving two different halves gives $2>16/9$, while applying
+both reductions to one half gives $1.6<16/9$. More generally, if independent additive stages have
+baseline shares $w_j$, stage multipliers $M_j$ at fixed outputs and extra cost $H$ against baseline
+total $C_0$, summing the bills gives $M_{\rm total}=(\sum_j w_j/M_j+H/C_0)^{-1}$. This is an
+Amdahl-type calculation \cite{amdahl}. Overlapping stages require measurements of the critical path
+for elapsed time.
+
+A numerical check illustrates the importance of the denominator. Madhyastha et al.\ \cite[Section
+5.1, Table 2]{sparse} give a sparse-step speedup of 2.2 and theoretical speedups of 1.352 and 1.387 for
+1B and 7B training. With $n_s$ sparse and $n_d$ dense steps, identical total step counts and
+unchanged dense-step time imply $(n_s+n_d)/(n_d+n_s/2.2)$. The listed schedules of 30,000 plus
+30,000 and 10,000 plus 38,000 steps give 1.375 and 1.128 under these assumptions. Even free sparse
+steps in the latter schedule give at most $48/38\simeq1.263$. Applying 1.387 to that schedule requires a
+different denominator or additional savings. The source also describes a 1,000-step warmup before
+sparse execution, another reason to measure the phases separately. Similarly, native sparse
+attention changes the training
+workload \cite{nsa}, whereas HyScale \cite[Figure 7]{hyscale} reports 1.23 and 2.07 times the
+Megatron-LM throughput on a sparse GLM-5.1 workload at 256K and 1M context on 512 H20s. It averages
+steps 4--10 with forced balance and momentum-free SGD. A full run would include its actual
+optimizer, length distribution, routing imbalance and steps to target.
+
+For routed experts, Tian et al.\ \cite[Section 5, Table 3 and Appendices B--C]{tian} train both a
+dense model and a mixture of experts on one trillion tokens. The reported gain above seven is close
+to the active non-embedding parameter ratio $6.11/0.85\simeq7.19$, with 17.5B total parameters in
+the routed model. To see the effect of the counting convention, take a fixed length $s$ and
+vocabulary $V=126464$. With four query heads per key--value head, their forward equations give
+$F=L(2.5d^2+4sd+6dw)+2dV$ per token for $L$ layers, hidden width $d$ and active feedforward width
+$w$. Use $(L,d,w)=(28,4096,14336)$ and $(20,2048,13\cdot384)$, idealizing all routed layers alike.
+The ratio is 4.803 at $s=8192$ and 5.315 at 4096. This reconstruction assumes equal
+forward-to-training factors and a particular sequence geometry. Neither active counts nor this proxy
+establishes the bill at a common validation loss. Matrix preconditioners add an optimizer
+update whose cost need not scale like forward and backward passes. Multiple prediction heads
+\cite{mtp} can alter both accuracy and decoding throughput, while low precision \cite{quartet} can
+alter both convergence and the hardware price of a FLOP. None of these component counts alone
+identifies \eqref{eq:cost}. Quartet \cite[Section 4]{quartet} already combines effective parameter
+and token counts with execution prices. At deployment volume $I_{\rm inf}$, even the simple dense
+objective
+$6ND+2NI_{\rm inf}$ \cite{sardana} changes the optimum. Relative to the minimum training cost its
+log excess at $u$ is $\KL(w\Vert u)/\gamma+\log[1+I_{\rm inf}/(3D(u))]$, where
+$D(u)=[B/((1-u)S)]^{1/\beta}$. Minimize this sum separately in each recipe. For $I_2>I_1$, summing
+the two optimality inequalities gives $(I_2-I_1)(N_2-N_1)\le0$. A common interior optimizer is
+impossible since differentiating in $N$ along the binding surface adds $2I_j$ to the derivative of
+training cost. The optimal size therefore falls and the token count rises in this uncapped model.
+
+\section{Choosing experiments and paying for shared recipes}\label{sec:design}
+
+The preceding bounds suggest a way to spend the next training budget. Fix a target $y$ and a
+contrast $H(y)$ with uncoupled arms. Consider initially an experiment returning one bit, whether a
+new terminal run of one arm at log cost $x$ meets $y$. Each arm has a feasible interval for $g_r(y)$
+by Theorem~\ref{thm:least}. The width of the contrast interval is the sum of arm widths, each
+weighted by $|v_r|$. We assume any queried budget is executable on every surviving path and that the
+bit tests its terminal outcome under the stated error model. Li et al.\ \cite[Section 3]{active}
+instead select experiments for extrapolation in a high-cost region with heterogeneous prices. A
+binary result is particularly relevant when the operational decision is
+whether a target can be met within budget. A full numerical loss can be more informative.
+
+The exact comparison case combines ordinary bisection with separable allocation by diminishing
+returns \cite{greedy}. We include the argument to specify the information and price assumptions.
+
+\begin{theorem}[Exact binary observations]\label{thm:bisect}
+Let $w_r$ be the initial width of $g_r(y)$ times $|v_r|$. With $n$ adaptive single-arm binary
+comparisons, each costing one query and all midpoint budgets available, the least possible worst
+remaining contrast width is
+\begin{equation}\label{eq:bisect}
+ \min_{\substack{k_r\in\mathbb Z_{\ge0}\\\sum_r k_r=n}}
+ \sum_r w_r2^{-k_r}.
+\end{equation}
+It is attained by querying the midpoint in log cost of the arm with largest remaining weighted width.
+\end{theorem}
+\begin{proof}
+A comparison at $x$ asks whether $g_r(y)\le x$. The two projected branches cover the old interval,
+so one branch retains at least half its width. Endpoints of open intervals are understood as limits.
+The other arms are untouched. Choosing such a branch at every step gives a path with final width at
+least the sum in \eqref{eq:bisect} for that path's counts, hence at least its minimum. Midpoint
+comparisons attain half-width on either branch. The successive reductions on arm $r$ are
+$w_r/2,w_r/4,\ldots$. The largest $n$ reductions can be taken in decreasing order since every
+earlier reduction on the same arm is at least as large. This proves optimality.
+\end{proof}
+
+Consider now repeated comparisons at a single target $y$ on one chosen arm, each with a fresh error
+free to vary anywhere in $[-\epsilon,\epsilon]$, $\epsilon>0$. This is an adversarial bound with no
+restriction on the number of errors. Repeating a query need not reduce noise. Include the bracketed
+losses $y,y\pm\epsilon$ as knots. In a feasible state $P$ let $a(P)=g_r(y+\epsilon)$, $z(P)=g_r(y)$,
+$b(P)=g_r(y-\epsilon)$. A reported loss at most $y$ (pass) is possible exactly when $a(P)\le x$ and
+a miss when $b(P)>x$. Let $\theta(P)$ be a bounded linear objective, for instance $H(y)$, on the
+joint feasible polyhedron. Allow additional linear constraints across arms. Its projection onto
+$(a,z,b,\theta)$ is a compact convex polytope $\mathcal P$. Write $[l,u]$ for the range of $z$. We
+have $a\le z-\eta\epsilon$ and $b\ge z+\eta\epsilon$. For $l\le s\le t\le u$, set
+\begin{equation}\label{eq:cell}
+ W(s,t)=\max_{P,Q\in \mathcal P(s,t)}[\theta(P)-\theta(Q)],\qquad
+ \mathcal P(s,t)=\{P\in\mathcal P:a(P)\le t,\ b(P)\ge s\}.
+\end{equation}
+The value is the width left by a miss at $s$ and a pass at $t$, using closure for the miss. Values
+$s=t$ can still leave uncertainty. Interval minimax partitions and equalization are classical
+\cite[Theorem 2.11]{partition}. Here the costs of degenerate cells can depend on their location. We
+prove the reduction from adaptive experiments and the linear program for its value.
+
+\begin{theorem}[Repeated comparisons with bounded error]\label{thm:noisy}
+Suppose every log budget in $[l,u]$ can be queried, each query costs one unit and the strategy is
+deterministic. Put $m=2^n$. The least worst remaining width after $n$ binary queries on the chosen
+arm equals
+\begin{equation}\label{eq:partition}
+ V_n=\min_{l=x_0\le\cdots\le x_m=u}\ \max_{1\le i\le m}W(x_{i-1},x_i).
+\end{equation}
+A minimizing partition exists with all cell widths equal. Equivalently, maximize $d$ over $m$ pairs
+$P_i,Q_i\in\mathcal P$ subject to
+\begin{equation}\label{eq:chain}
+ d\le\theta(P_i)-\theta(Q_i)\quad(1\le i\le m),\qquad
+ a(X)\le b(Y)\quad
+ \substack{X\in\{P_i,Q_i\},\ Y\in\{P_{i+1},Q_{i+1}\}\\1\le i<m}.
+\end{equation}
+The limit of $V_n$ is $\max_{l\le x\le u}W(x,x)$.
+\end{theorem}
+\begin{proof}
+The sets in \eqref{eq:cell} expand with inclusion of the interval. Any state with $z\in[s,t]$
+satisfies both inequalities strictly. Such a state exists by convexity. Mixing it with a boundary
+state shows that the strict miss condition has the same supremal width. It also proves continuity of
+$W$ on the closed triangle. Indeed any pair of optimizers along converging endpoints has a
+convergent subsequence with feasible limit, giving upper semicontinuity. An arbitrarily small
+mixture of the limiting optimizers with the strict witness remains feasible under small changes to
+the endpoints, giving the reverse inequality.
+
+For a lower bound, traverse any query tree with answers from a hypothetical threshold
+$\tau\in[l,u]$, passing precisely when $x\ge\tau$. These transcripts are possible because there is a
+state with $z=\tau$. The leaves partition the threshold interval into at most $m$ subintervals. For
+a leaf with closure $[s,t]$, every state satisfying $a\le t$ and $b>s$ can follow that transcript.
+All its pass budgets are at least $t$, all its miss budgets at most $s$, and each new error may be
+chosen separately. That leaf retains width at least $W(s,t)$. Repeating cuts if needed cannot
+increase the maximum. Conversely, balanced binary search among the cells of any partition uses at
+most $n$ queries. After equal cuts are removed, each leaf enforces the two bounding comparisons,
+with a missing outer endpoint automatic since $b>l$ and $a<u$. All actual answer sequences are
+covered, including inconsistent errors at different budgets, because the search only queries inside
+its current interval. This proves \eqref{eq:partition}. For $l=u$ the same conclusion follows since
+every state can return the same transcript.
+
+Let $F_k(x)$ denote the least maximum width for $k$ cells on $[l,x]$. It is continuous by
+parametrizing cuts as $l+\lambda_i(x-l)$ on a fixed compact simplex, and nondecreasing by truncating
+a partition and repeating the new endpoint. For $k>1$,
+$F_k(x)=\min_{l\le t\le x}\max\{F_{k-1}(t),W(t,x)\}$.
+The two terms are respectively nondecreasing and nonincreasing in $t$. At $l$ the first is
+$W(l,l)\le W(l,x)$ and at $x$ it is at least $W(x,x)$. A crossing therefore minimizes the maximum.
+Recursing from that crossing down to $F_1(x)=W(l,x)$ gives an equalizing partition.
+
+For any feasible pairs in \eqref{eq:chain} and any partition choose the first $i$ with
+$\max(a(P_i),a(Q_i))\le x_i$. Such an $i$ exists since $a<u$. If $i>1$ some preceding $a$ exceeds
+$x_{i-1}$, so both current $b$ values exceed $x_{i-1}$ by the links. For $i=1$ the same bound
+follows from $b>l$. Hence $W(x_{i-1},x_i)\ge d$. Conversely, take maximizing pairs in each cell of
+an equalizing partition. The shared boundary gives every required link, attaining $d=V_n$. Finally
+every partition covers all diagonal points and uniform partitions have mesh tending to zero. Uniform
+continuity of $W$ on the compact triangle proves the limit.
+\end{proof}
+
+The linear program has exponentially many copies in $n$ and is intended for short experiments. The
+partition recursion recovers the actual budgets. In the uncoupled case with $\theta=z$ write
+$F(t)=\max_{a(P)\le t}z(P)$ and $G(s)=\min_{b(Q)\ge s}z(Q)$. Then $W(s,t)=F(t)-G(s)$ since $F(t)\ge
+t\ge s\ge G(s)$ makes each omitted inequality automatic at its extremizer. Thus only the links
+$a(P_i)\le b(Q_{i+1})$ are needed in the reduced program. Indeed the first $i$ with $a(P_i)\le x_i$
+gives $z(P_i)\le F(x_i)$ and $z(Q_i)\ge G(x_{i-1})$. The reverse direction follows by choosing the
+two extremizers cell by cell. In particular with one query the objective reduces to
+\begin{equation}\label{eq:noisy}
+ \max_{P,Q\in\mathcal P:\,a(P)\le b(Q)}\min\{z(P)-l,\,u-z(Q)\}.
+\end{equation}
+Here the other two endpoints are $G(l)=l$ and $F(u)=u$. The optimal query equalizes the pass width
+$p(x)=F(x)-l$ and the miss width $q(x)=u-G(x)$. Other independent arms contribute their unchanged
+weighted widths. The limiting width on this arm alone equals $\max_{a(P)\le b(Q)}[z(P)-z(Q)]$, since
+the interval $[a(P),b(Q)]$ then intersects $[l,u]$. It is positive whenever $u>l$, being at least
+$\min(u-l,2\eta\epsilon)$ by the slope bound and convexity of the range of $z$.
+
+\begin{figure}[tb]
+\centering
+\begin{tikzpicture}[font=\footnotesize,line join=round]
+% x coordinate = 10(log budget - 1), y coordinate = 100 times log width.
+% The line segments join the branch breakpoints, rounded for plotting.
+\begin{scope}[xshift=-17.3624cm,x=10cm,y=.55cm]
+\node[font=\small\bfseries] at (2.038,8.85) {A.\quad $\epsilon=\varepsilon=0.0005$};
+\foreach \p/\q in {2/0.02,4/0.04,6/0.06,8/0.08}{
+ \draw[thin,black!20] (1.73624,\p)--(2.34288,\p);
+ \node[left] at (1.73624,\p) {$\q$};}
+\foreach \p/\q in {1.78655/3.25,1.93922/3.30,2.08960/3.35,2.23775/3.40}
+ {\draw[black!55] (\p,2)--(\p,1.89);\node[below] at (\p,1.88) {\q};}
+\draw[teal,very thick] (1.7362420,2.3387078)--(1.8605184,3.5707582)--(2.2820816,7.6242505)--(2.3428840,7.6242505);
+\draw[rust,thick,dashed] (1.7362420,7.6242505)--(1.8150088,7.6242505)--(2.0145511,5.6113231)--(2.3428840,2.1911890);
+\draw[dotted,ink] (2.04248,2)--(2.04248,5.32039);
+\fill[ink] (2.04248,5.32039) circle (1.7pt);
+\node[ink,above] at (2.04248,5.80) {3.334};
+\end{scope}
+\begin{scope}[xshift=1.55cm,yshift=-1.87cm,x=5.06cm,y=.33cm]
+\node[font=\small\bfseries] at (1.923,20.4167) {B.\quad $\epsilon=\varepsilon=0.002$};
+\foreach \p/\q in {9/0.09,12/0.12,15/0.15,18/0.18}{
+ \draw[thin,black!20] (1.32704,\p)--(2.52529,\p);
+ \node[left] at (1.32704,\p) {$\q$};}
+\foreach \p/\q in {1.47402/3.15,1.78655/3.25,2.08960/3.35,2.38374/3.45}
+ {\draw[black!55] (\p,9)--(\p,8.81);\node[below] at (\p,8.8) {\q};}
+\draw[teal,very thick] (1.3270393,9.7264724)--(1.8605184,14.8773053)--(2.2820816,18.4443785)--(2.5252912,18.4443785);
+\draw[rust,thick,dashed] (1.3270393,18.4443785)--(1.6651599,18.4443785)--(2.4766492,10.0289331)--(2.5252912,9.4344209);
+\draw[dotted,ink] (1.94235,9)--(1.94235,15.56977);
+\fill[ink] (1.94235,15.56977) circle (1.7pt);
+\node[ink,above] at (1.94235,16.3) {3.301};
+\end{scope}
+\end{tikzpicture}
+\caption{Choosing a 520M Muon run at target loss 2.958. Each panel plots remaining width in log
+multiplier against terminal token budget on a log scale. Solid curves denote a pass and dashed
+curves a miss. The marked intersection minimizes the larger width. The vertical scales
+differ.}\label{fig:design}
+\end{figure}
+
+For Table~\ref{tab:wen} at 520M, fix $y=2.958$ and query Muon. With exact losses the AdamW budget is
+four, the feasible token factor is $[1.171,1.222]$ and a run at 3.344 budgets halves the log width
+from 0.0422 to 0.0211. With equal past and future loss allowances of 0.0005, the initial log width
+is 0.07624. Of this, 0.01558 is baseline uncertainty, unaffected by the new run. Solving
+\eqref{eq:noisy} gives a remaining candidate width of 0.03763, or 0.05320 total before rounding the
+two components. Bisection on $p-q$ places the run at 3.334 budgets (Figure~\ref{fig:design}). At
+0.002 the corresponding initial and residual widths are 0.18444 and 0.15570. At 0.005 they are
+0.43523 and 0.39243, with a proposed budget of 3.214. These are prospective decisions. The fraction
+of initial width removed by one optimal query falls from 50\% to about 30\%, 16\% and 10\% in the
+four cases. For one query on a discrete menu,
+solve the two branch programs at every admissible cost, discard impossible outcomes and minimize the
+largest remaining width, breaking ties by cost. Unequal query prices invalidate the equal-count
+optimality assertion of Theorem~\ref{thm:bisect}.
+
+Table~\ref{tab:floor} gives the value for repeated Muon queries. We checked the initial widths
+directly and the zero-error row by exact halving. For the other finite entries we independently
+bisected on the proposed maximum candidate width $d$. A feasible $d$ must dominate every $W(x,x)$,
+so every starting point then permits at least a degenerate cell. Starting at $s=l$, take the
+furthest reachable $t$ with $F(t)\le G(s)+d$, stopping if no such $t$ exists. Monotonicity of $G$
+ensures that a further starting point can only expand the reachable right endpoint. Thus reaching
+$u$ in at most $2^n$ cells is necessary and sufficient. The two computations agree within $10^{-8}$
+for the finite-query widths shown. At allowance 0.005 even unlimited binary Muon comparisons leave
+more uncertainty than there is initially at 0.002. Reducing the error bound or collecting a more
+informative observation can matter more than adding horizons. A probabilistic replication model
+could change this conclusion.
+
+\begin{table}[tb]
+\caption{Worst remaining log width at 520M, loss 2.958. Only Muon is queried. The width includes the
+original AdamW uncertainty. The limit holds for adversarial errors at the same
+target.}\label{tab:floor}
+\centering\small
+\begin{tabular*}{.96\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+$\epsilon=\varepsilon$ & $n=0$ & 1 & 2 & 3 & 4 & Limit \\
+\midrule
+0 &0.04216&0.02108&0.01054&0.00527&0.00263&0\\
+0.0005 &0.07624&0.05320&0.04164&0.03591&0.03312&0.03120\\
+0.002 &0.18444&0.15570&0.14131&0.13441&0.13136&0.12991\\
+0.005 &0.43523&0.39243&0.37136&0.36140&0.35779&0.35701\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+For deployment across several training jobs the central question is which recipes to support. Job
+$j$ has a purchased reference run with cost $B_j$ and loss reported as $y_j$ with allowance
+$\varepsilon_j$. Use the conservative threshold $\tau_j=y_j-\varepsilon_j$, even if that endpoint of
+the reporting box is infeasible under additional restrictions. Retaining the purchased baseline
+always counts as success against itself. If the cost axis is a token count, let $\pi_{jr}$ be
+the price per token including conversion from the budget unit. Set $U_{jr}=\pi_{jr}\exp(\sup
+g_{jr}(\tau_j))$ for a bracketed supported recipe and $U_{jr}=+\infty$ for options declared
+ineligible. We restrict the decision to bracketed alternatives and the baseline. This is a
+restriction on the menu, since an easier target can sometimes be guaranteed even without two-sided
+bracketing. At 520M and four reference budgets the Muon upper budget is 3.457 at rounding precision.
+A 10\% price premium gives a guaranteed factor of $4/(1.10\cdot3.457)\simeq1.052$. At
+$\varepsilon=0.005$ the upper budget becomes 3.857 and the factor falls to 0.943. This is the
+purchased-run decision of Section~\ref{sec:question}, with the target itself allowed to move.
+
+With setup charges $F_r\ge0$ and no capacities, the least guaranteed bill is obtained by minimizing
+over subsets $S$ of supported recipes,
+\begin{equation}\label{eq:portfolio}
+ \sum_{r\in S}F_r+\sum_j\min\{B_j,\min_{r\in S}U_{jr}\},
+ \qquad \min\varnothing=+\infty .
+\end{equation}
+The objective has the form of uncapacitated facility location \cite{facility} with the reference
+always available. Exhaustive enumeration needs no assumption of metric costs. For fixed $S$, the
+inner minima assign one complete recipe to each job. Under uncoupled
+convex curves and fixed conservative thresholds, this upper bound is exact even if assignment could
+wait until the curves were known. Indeed Theorem~\ref{thm:all} supplies a single greatest curve for
+all targets on each shared path. Taking these curves together attains all the upper bills
+simultaneously, and the sum of minima is coordinatewise nondecreasing. With only monotonicity one
+can attain all upper values on a finite set of targets by taking $h(y)=\min_{u_i\le y}U_i$ at the
+bracketed knots of each arm in the notation of \eqref{eq:upper}, extending to earlier knots with a
+sufficiently high value and interpolating. Coupled resource constraints or reference thresholds that
+cannot jointly be attained can make \eqref{eq:portfolio} conservative for the original reference
+problem.
+
+Consider the two- and four-budget AdamW anchors at each size in Table~\ref{tab:wen}. Normalize each
+of the six baseline bills to one and set each setup charge to 0.05. Thus an alternative using $d$
+budgets for a job anchored at $b$ costs $(d/b)$ times its unit-price ratio. Use convexity for each
+candidate wherever feasible, falling back to monotonicity for each failed arm, and enumerate all
+$2^9$ subsets. At rounding precision and equal token prices, supporting only Muon costs 4.966
+including setup, a factor of 1.208 against six. A 5\% Muon premium gives 5.211 with the same choice.
+At 10\% the solution supports Kron and SOAP for different jobs at total cost 5.282, a factor of
+1.136. At $\varepsilon=0.005$ and 10\% it costs 5.672 with the same pair. Under the twelve
+alternative readings in Section~\ref{sec:evidence}, the 10\% rounding-precision solution instead
+supports SOAP alone at 5.138. The prices and job weights are hypothetical and the selection is
+sensitive to the data extraction rule.
+
+A single shared corpus gives a related accounting check. Suppose a training-only multiplier $m>1$
+applies to $K$ equal jobs of baseline cost $T_0$. An extra generation bill $G$ is recovered in
+strict savings when $G+KT_0/m<KT_0$, or $K>G/[T_0(1-1/m)]$. WRAP \cite[Section 7.1]{wrap} estimates
+about 25,000 A100-hours for generation and 6,000 for training one model. A hypothetical $m=3$ then
+requires seven uses. The same section gives 85 billion generated tokens at three million per
+GPU-hour and 300 billion training tokens at half a million per second on 64 GPUs. These imply
+approximately 28,333 and 10,667 GPU-hours respectively, requiring four uses. These estimates
+disagree at the stated volumes. Use metered totals and comparable token counts before committing to
+a reuse plan. Likewise, separate teacher training, label generation and student training in
+distillation \cite{distill}. When each rollout batch supports $k$ post-training updates, a rollout
+share $\tau$ of a single-use update and $V(k)$ updates to target imply a stage multiplier
+$[V(1)/V(k)]/[1-\tau+\tau/k]$ for divisible batches and constant component prices. For example, Miao
+et al.\ \cite[Table 1]{rl} report a rollout ratio of 2.93 and a wall-time ratio of 1.37 for the same
+7B mathematics setting. Only
+that stage's cost enters the total.
+
+
+\section{Replay or rewritten text under a data limit}\label{sec:replay}
+
+The cost of generating training data depends on what that data replaces. Maini et al.\ \cite[Figure
+1b and Section 4]{wrap} illustrate roughly threefold faster progress on a zero-shot score for a 1.3B
+model using C4 and rewrites. C4 validation perplexity worsened slightly. F.~Kang et
+al.\ \cite[Figure 1 and Section 4.1]{synthetic} project a five- to
+tenfold token reduction in a mixture with one-third rewrites. Their 1B fits use up to 100 billion
+tokens, with a check at 200 billion and projections out to eight trillion. Roberts et
+al.\ \cite[Sections 2 and 3.3]{roberts} already optimize replay and rewrites under a training and
+generation budget. Qin et al.\ \cite[Eq.~2 and Section 4]{qin} infer the effectiveness of derived
+tokens by inverting a fresh-data curve and find that it varies with size, data availability and
+expansion. We study a restricted case with a shared pool and a hard supply limit. For $U>0$ unique
+natural tokens
+and $e\ge1$ possibly fractional passes, use the data component of the law of Muennighoff et
+al.\ \cite[Eq.~17]{repeat}, namely $D_{\eff}=U\mu(e)$ with $\mu(e)=1+R_D^*(1-\exp(-(e-1)/R_D^*))$. At
+$R_D^*=15.4$ four passes give $\mu(4)\simeq3.73$. Thus four passes use one quarter of the unique
+tokens at fixed processed length and about $1/3.73$ of the unique tokens at equal effective data.
+They cost $4/3.73$ times as much training as fresh text at equal effective data and fixed model
+size. This calculation omits the model-size adjustment and cannot describe eventual deterioration
+from excessive replay \cite{lovelace}.
+
+There is empirical reason to doubt a simple additive yield. In Roberts et al.\ \cite[Appendix N.1.5,
+Table 9]{roberts} a related model saturating the effective natural exposures has in-sample root mean
+square errors of 0.0261, 0.0288, 0.0336 and 0.0514 bits per byte at 550M, 837M, 1B and 3B. The
+corresponding values for their additive penalty model are 0.0147, 0.0085, 0.0115 and 0.0150. Those
+fits differ from the rule below, but the comparison argues for a local test against a model allowing
+deterioration. We retain the simple rule because it makes the break-even condition explicit. Suppose
+a pilot supports a yield
+$q>0$ of fresh-token equivalents per rewritten token over the intended range. Let $p>0$ be training
+cost per token and $g\ge0$ generation and filtering cost per usable rewritten token. Let $K\ge1$
+identical jobs consume the same pool of $z$ rewritten tokens once per job, with a finite supply
+limit $\bar z\ge0$. At fixed size, set a target $T>U$ in units of fresh tokens. The model assumes
+additive, order-independent yields and a constant $q$ over the relevant mixture. These are
+falsifiable assumptions beyond the evidence from data mixing and rewriting laws \cite{roberts,mix}.
+The per-job problem is
+\begin{equation}\label{eq:replay}
+ \min_{e\ge1,\ 0\le z\le\bar z}\ pUe+(p+g/K)z
+ \qquad\text{subject to}\qquad U\mu(e)+qz\ge T .
+\end{equation}
+For jobs consuming unequal amounts from nested subsets of the same pool, the joint generation cost
+would instead be $g\max_j z_j$. Counting jobs that never use a generated token as paying shares of
+its cost understates the marginal price for the jobs that do.
+
+\begin{proposition}[Allocation of replay and rewrites]\label{prop:replay}
+Let $R_D^*>0$ and write $E(t)=1$ for $t\le U$, $E(t)=1-R_D^*\log(1-(t/U-1)/R_D^*)$ for $U<t<U(1+R_D^*)$, and
+$E(t)=+\infty$ otherwise. Problem~\eqref{eq:replay} is feasible exactly when $T<U(1+R_D^*)+q\bar z$.
+When feasible its unique solution is
+\begin{equation}\label{eq:switch}
+ e^*=\clip_{[E(T-q\bar z),E(T)]}
+ \left(1+R_D^*\log\frac{p+g/K}{pq}\right),
+ \qquad z^*=\frac{[T-U\mu(e^*)]_+}{q},
+\end{equation}
+where $[x]_+=\max(0,x)$ and $\clip_{[a,b]}(x)=\min(b,\max(a,x))$.
+\end{proposition}
+\begin{proof}
+The increasing function $U\mu(e)$ has unattained supremum $U(1+R_D^*)$, which proves the stated
+feasibility condition. Its first passage time is $E(t)$. At fixed feasible $e$, positive price makes
+the smallest sufficient rewrite amount optimal. The supply limit requires $e\ge E(T-q\bar z)$ and
+further replay beyond a finite $E(T)$ only increases cost. While rewrites are needed the reduced
+objective has derivative $U[p-(p+g/K)\exp(-(e-1)/R_D^*)/q]$, whose continuation is strictly
+increasing with limit $Up$. Its
+zero projected onto the feasible interval minimizes the cost, including a possible singleton
+interval. Substitution determines $z^*$ uniquely.
+\end{proof}
+
+For a numerical example, let $T=4U$, $q=1$, $g=p/2$, $\bar z=U$ and $R_D^*=15.4$. Replay alone needs
+4.337 passes to three decimals. With one or two uses the optimizer selects replay alone. With three
+uses it selects 3.374 passes and $0.800U$ rewrites at cost $4.307pU$. At four and eight uses it
+selects 3.142 passes and the full pool, costing $4.267pU$ and $4.205pU$ per run respectively. The
+corresponding factors relative to replay alone at three, four and eight uses are 1.007, 1.016 and
+1.031 before any pilot cost. In particular, even a substantial shift in data composition can buy
+less than a one-percent saving. Equation~\eqref{eq:switch} specifies amounts. Deciding when to
+introduce rewrites requires testing the order assumption.
+
+A prospective study could start with a 130M dense decoder, $U=0.5$ billion natural tokens and a
+separate supply of fresh comparison text from the same distribution. Split source documents before
+rewriting, removing near duplicates across training, validation and final test sets. Freeze the
+tokenizer, context and architecture and give each recipe equal search compute. Train separate fresh
+and replay schedules at $1,2,4,8$ times $U$, holding one horizon out to check the replay fit. For
+pilot mixtures with 10\% and 25\% rewrites, invert the fresh curve at the observed mixture loss to
+obtain a range for equivalent data $D_{\rm eq}$. At $z>0$, bound $q=(D_{\rm eq}-U\mu(e))/z$ using
+the lower endpoint of $D_{\rm eq}$ and an upper bound on the replay contribution. Require a common
+positive range of yields across pilot conditions and check the fitted mixture on unused data. If a
+positive lower bound cannot be supported, if the proposed mix leaves the tested range or if the
+additive prediction fails, compare measured recipes directly. Fit a separate model with an
+excess-repetition penalty on the same pilots. Compare held-out loss error and the actual cost of its
+chosen allocation with those of the constant-yield rule. A smaller source reserve can support a
+pilot when fresh data are scarce, but transferring that result to the full corpus is an additional
+assumption.
+
+For confirmation, freeze the target, useful saving, task tolerances and recipe before testing
+independent 300M and 520M jobs. Compare replay alone, a fixed rewrite share selected in the pilot,
+the proposed interleaved mixture, and the same amounts with rewrites delayed. Include a fresh-only
+diagnostic where feasible. At each size use three separately scheduled horizons bracketing the
+chosen loss. Pair initializations and source order across arms where possible. Five preliminary
+paired seeds can inform the size of an independent confirmation sample. Specify a valid simultaneous
+error procedure before that sample and include the task scores and costs in its scope. Record
+generation, training, tuning and evaluation separately, and include the pilot in the project bill.
+Report censoring if the target cannot be bracketed. Adopt only if the lower simultaneous bound on
+the total multiplier clears the prespecified useful gain and all required tasks meet tolerance. To
+test composition, cross replay and the proposed mixture with AdamW and Muon. First hold the mixture
+fixed across optimizers, then repeat allowing reallocation within each arm. Report the four costs,
+minimizing allocations and bounds for $\log R$ on shared targets. Comparing the two designs shows
+how the conclusion depends on whether the recipe may be reallocated.
+
+\section{Experiments for tenfold and hundredfold gains}\label{sec:roadmap}
+
+Our first experiment would test whether selecting informative text leaves room to save computation
+within that text. The two interventions can easily compete. If curation removes easy examples, there
+may be fewer cheap positions for an adaptive model to skip. If the remaining examples are unusually
+valuable, faster low-precision arithmetic may cost more in lost progress than it saves in time. The
+decisive comparison trains the combination to a prespecified standard against a strong,
+independently tuned alternative. Tenfold and hundredfold gains below are experimental targets. No
+result in this paper establishes either for a complete project.
+
+Fix the quality requirements and a feasible reference, indexed by 0. Assume positive prices,
+training times, device counts and work. For each of two successful runs let $D_i$ be the raw input
+volume processed, in bytes before any learned compression, counting repeated exposures and every
+constituent of a superposed input. Also retain counts of unique bytes, tokens, optimizer steps and
+positions actually processed. Let $F_i$ be counted training FLOPs per raw byte, $n_i$ the constant
+number of devices, $T_i^{\rm tr}$ the training interval in seconds and $P_i=D_iF_i/(n_iT_i^{\rm
+tr})$ the achieved FLOP rate per device. Use the same operation convention for both arms. Stalls,
+communication, numerical retries and input starvation during the interval reduce $P_i$. If $p_i$ is
+price per device-second, define
+$S=(D_0/D_1)(F_0/F_1)(P_1/P_0)$,
+$\pi=p_1/p_0$ and $\nu=n_1/n_0$. Thus $S$ is the measured training device-time ratio. The three
+terms describe the \emph{same two runs}. For instance, superposition may increase $D_1$ while
+reducing $F_1$.
+
+Let $B_i,T_i$ denote total bill and elapsed time. Write $s_B=p_0 n_0 T_0^{\rm tr}/B_0$,
+$s_T=T_0^{\rm tr}/T_0$ for the reference training shares and $h_B=(B_1-p_1n_1T_1^{\rm tr})/B_0$,
+$h_T=(T_1-T_1^{\rm tr})/T_0$ for the candidate's remaining fractions of the corresponding reference
+totals. This counts only additional elapsed time outside the training interval, charging concurrent
+work to the bill once. Division gives
+\begin{equation}\label{eq:project}
+ \frac{B_1}{B_0}=h_B+\frac{s_B\pi}{S},\qquad
+ \frac{T_1}{T_0}=h_T+\frac{s_T}{\nu S},\qquad
+ S\ \ge\ \max\left\{\frac{s_B\pi}{1/k-h_B},\frac{s_T/\nu}{1/k-h_T}\right\}.
+\end{equation}
+The inequality is necessary and sufficient for both ratios to be at most $1/k$ when $h_B,h_T<1/k$
+and the preceding positivity assumptions hold. If either $h$ reaches $1/k$, the corresponding target
+is impossible at finite $S$. For a cost-only or a time-only claim retain its own condition. Adding
+devices can improve elapsed time while raising the bill. A FLOP claim needs a separate account of
+all preparation and training operations. A one-percent irreducible expense already rules out a
+hundredfold saving in the project bill.
+
+\begin{table}[tb]
+\caption{Hypothetical requirements and stress tests, with $s_B=s_T=0.96$ and $\pi=\nu=1$. The three
+inputs preceding $S$ are raw data reduction, per-byte work reduction and achieved rate ratio.
+Entries describe designs to falsify, with no fitted probabilities.}\label{tab:hurdles}
+\centering\small
+\begin{tabular*}{.98\linewidth}{@{\extracolsep{\fill}}rrrrrrrrr@{}}
+\toprule
+$k$ & $h_B$ & $h_T$ & $D_0/D_1$ & $F_0/F_1$ & $P_1/P_0$ & $S$ & $B_0/B_1$ & $T_0/T_1$\\
+\midrule
+10 & .020 & .030 &3&3&1.0&9&7.89&7.32\\
+10 & .020 & .030 &3&3&1.6&14.4&11.54&10.34\\
+100& .003 & .005 &4&6&2.0&48&43.48&40.00\\
+100& .003 & .005 &8&12&2.0&192&125.00&100.00\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The two targets in Table~\ref{tab:hurdles} require $S\ge96/7$ and $S\ge192$ respectively. Even a
+doubling of the achieved rate in the latter case leaves a training FLOP budget of $1/96$ of the
+reference. For perspective, at 520M on the measured window, convexity and $\varepsilon=0.005$ cap
+the AdamW-to-Muon token ratio at about 1.761. At equal device-time per token, even that most
+favorable crossing would leave a further factor of $96/(7\cdot1.76061)\simeq7.79$ to reach the first
+device-time requirement. The further reduction must be measured conditional on using Muon at that
+same target. The last row of Table~\ref{tab:hurdles} has no margin for uncertainty in elapsed time.
+Another way to specify a breakthrough is to posit optimized loss $E+K_i C^{-\gamma}$ with a common
+floor and exponent and $C$ counting only training FLOPs. Then a factor $k$ at equal loss requires
+$K_1/K_0\le k^{-\gamma}$. At $\gamma=(1/0.34+1/0.28)^{-1}$ the required ratios are 0.702 and 0.493
+for 10 and 100. These are reductions in the coefficient of \emph{excess} loss. They cannot be
+applied to total loss or to an extrapolated path with different floors. This gives a falsifiable
+alternative to assuming that independent component factors will accumulate.
+
+We rank the experimental directions by the evidence that they change the amount of work at fixed
+quality and the ease of detecting failure at small scale. The first is to reduce exposures by
+selecting or rewriting text for \emph{incremental} held-out improvement. In the 8B BeyondWeb
+trajectories \cite[Figure 1, Table 1 and p.~6]{beyond}, the 14-task average of RedPajama at 180B
+tokens (56.6\%) was matched by 23.2B tokens of BeyondWeb, while that of Nemotron-Synth at 180B
+(61.1\%) was matched by 66.2B. The token ratios are 7.76 and 2.72 at different targets, before
+paying for generation. In the second preprint version Yu et al.\ \cite[Figure 3 and Tables
+4--5]{group} report Group-MATES factors of 1.58 and 1.34 in accounted FLOPs versus random selection
+from DCLM-Baseline at 412M and 1.4B, respectively, including selection work but inheriting a
+pretrained text encoder. The proceedings version \cite[Figure 3 and Tables 5--6]{groupfinal} instead
+reports net efficiency gains of 31.5\% and 20.5\% in H100-hours. Treat these as alternative
+accounting for the experiments. At $25.71\times10^{19}$ FLOPs their 1.4B Core scores are 0.30288 for
+MATES and 0.30747 for Group-MATES. An efficiency ratio against MATES would require matching its
+score. The stronger alternative belongs in the control set. We would first compare a curated natural
+mixture, group selection and source-matched rewrites, fitting all selection models on training
+documents. Include the rewriter's training bill for a from-scratch claim and separately declare the
+marginal cost if it already exists.
+
+The second direction is to reduce expensive hidden-state updates per byte. Dynamic token routing
+\cite{depth} and null experts \cite{null} give ways to limit work without dropping a prediction
+target. The null-expert evidence is for vision--language training, so transfer to text is a
+hypothesis. Another approach groups contiguous tokens into bags and trains on next-bag prediction
+for part of the run. In the 10B-total, 1B-active comparison of Peng et al.\ \cite[Tables 1 and
+3]{tst}, the ratio of reported B200-hours is $12311/4768=2.58$ to two decimals, while raw token
+consumption rises from 1.05T to 2T. Seven of eight zero-shot scores improve, but OpenBookQA falls
+from 44.0 to 43.2. A strict per-task rule rejects that pair. We would compare fixed routing,
+adaptive routing with a fixed block quota, and superposition followed by a fully charged ordinary
+training phase. For the adaptive router, decide from the prefix and remaining quota, without ranking
+positions using future tokens. Count unused padded capacity and measure whether the router reduces
+executed work on the \emph{selected} distribution.
+
+The third direction is to increase throughput at a fixed quality target. We would benchmark the
+selected architecture with a tuned low-precision baseline as well as a bfloat16 control. Hu
+\cite[Section 5.3, Tables 6--8 and Figure 9]{fusion} reports 37,247 tokens per second per GPU on
+GB200 hardware for MXFP4 with row-wise stochastic rounding and a fixed H32 transform against 18,812
+for bfloat16 and 27,622 for native NVFP4. The same row gives a $1.98$ or $1.35$ throughput factor
+depending on the comparison. These measurements come from short throughput tests. At the shared
+38,000-step evaluation the external negative log likelihood improves from 2.430206 to 2.422804
+against bfloat16 while MMLU falls from 28.64 to 25.47 percent. Require a trace of a complete job
+including conversions, optimizer state, communication and restarts. A reduced FLOP count that turns
+matrix operations into slow small kernels can defeat this route.
+
+The hypothetical twelvefold reduction in work per byte in Table~\ref{tab:hurdles} motivates a more
+demanding experiment. Train a small causal model at every position and let it request an expensive
+state update when it predicts that the update will reduce future loss. On a random subset of
+prefixes compute both continuations during training to learn this difference, keeping future tokens
+out of the routing inputs. Charge those duplicate computations. Measure a cheap path costing
+fraction $f$ of the reference work per byte and an additional path costing $q$ per unit of routed
+mass in the same units. If fraction $z$ is routed, a twelvefold work reduction requires $f+qz\le
+1/12$, with all overhead included. At $f=1/24$ and $q=1$ the expensive path can process at most one
+position in 24 at fixed bytes per position. Test the learned rule against random routing and fixed
+strides at that quota, including the cost of computing unused proposals. If needed, first measure
+the attainable loss with much more expensive offline selection on a small training split. Failure
+even with that selector would deprioritize the quota. Only a causal rule can enter the final
+comparison.
+
+We propose choosing document exposure and block execution together. Split permitted training text
+into source strata $j$ and define actions $a$ giving a text variant, a routing quota and a
+precision. On randomized pilot blocks with paired starting checkpoints, estimate the marginal
+reduction in each development loss $k$ relative to skipping the block. Use a short common
+continuation to test whether that value persists. For each $(j,a)$ let $v^-_{jak}$ be a simultaneous
+lower bound on the reduction and $c^+_{ja}$ an upper bound on the incremental bill, including
+scoring. For a fixed short horizon choose nonnegative block counts $x_{ja}$ to minimize $\sum
+c^+_{ja}x_{ja}$ subject to $\sum v^-_{jak}x_{ja}\ge b_k$ for required improvements $b_k$, source
+bounds $l_j\le\sum_a x_{ja}\le u_j$ and an additive upper bound $\sum t^+_{ja}x_{ja}\le T_{\max}$ on
+elapsed time for serial blocks of duration at most $t^+_{ja}$ under a fixed schedule. Use integer
+counts for indivisible blocks. This is a linear planning approximation assuming additive local
+effects. If each bound holds and effects add, summing the inequalities proves all development
+constraints. Neither premise follows from a low one-step loss. Reserve a random slice of blocks for
+measuring bias, freeze the allocation for the next horizon, and check its prediction on independent
+trajectories. Compare with a separable policy trained on the same pilots, a random quota policy and
+the strongest fixed allocation. Reject the rule if the predicted improvements fail or the lower
+bound on end-to-end savings fails to beat those controls. High loss alone is a poor selection
+criterion when the source contains noise.
+
+We would test the proposal in the following order. First freeze a contamination-screened corpus
+split, tokenizer, context-length distribution, accelerator count, software versions and billing
+boundary. Tune both dense and routed references at each target under common serving memory and
+latency limits. Compare the candidate bill against the cheapest eligible reference and elapsed time
+against the fastest. If these differ, apply the respective parts of \eqref{eq:project} with their
+own denominators. Use the same candidate run for both tests at each target. Include tuned AdamW and
+a competitive matrix optimizer in reference selection. Use pilot data to predeclare two levels of
+held-out bits per byte, source-specific ceilings and per-task accuracy floors. Evaluate on
+independent documents, including rare text, code, mathematics, multilingual text and long contexts.
+Report both a strict no-regression analysis and a prespecified noninferiority margin, for example
+one percentage point per task. Never change the primary criterion after viewing the results.
+Separately compare the all-in cost of a new project with the cost of repeating an already developed
+recipe. Use the same rules for charging reference and candidate assets.
+
+Next run a $2^3$ experiment with 130M active parameters. Cross the selected data policy against the
+strongest curated control, adaptive against fixed execution, and the proposed arithmetic against the
+fastest stable alternative precision. Randomize run order within hardware blocks. Use three
+independently scheduled horizons of 2.6, 5.2 and 10.4 billion tokens and three paired seeds per
+cell. These 72 screening runs are for selection. Rank eligible cells by the larger of their
+estimated bill and elapsed time fractions, taking the worst of the two targets. Require the joint
+policy to improve this score over the best single change before scaling it. Repeat borderline cases
+on new seeds within a fixed reserve. If the combined curve is already below the target loss at the
+smallest budget, use the reserve for shorter runs to bracket its crossing. Using the dense
+approximation $6N D_{\rm tok}$, where $D_{\rm tok}$ counts tokens, their nominal work is
+$24\cdot6(130\times10^6)(18.2\times10^9)=3.40704\times10^{20}$ FLOPs. Replace that estimate by
+metered costs for routing and data generation. Freeze tuning budgets for all cells, log failed jobs
+and separately charge any preliminary selection. At common targets compute every conditional
+two-factor $R$ and the three-way log contrast
+$g_{111}-g_{110}-g_{101}-g_{011}+g_{100}+g_{010}+g_{001}-g_{000}$. This equals $\log
+R_{12\mid0}-\log R_{12\mid1}$ for the first two factors conditional on the third. Use the joint
+program with the actual shared arms. Record a missed target as right-censored in cost along a
+monotone path. Under a hard cap it counts as a failed test. Charge all retries to the arm that
+triggered them. If a target is unbracketed, report only the available one-sided information. In
+particular a fourfold span of nominal horizons cannot by itself resolve a tenfold token ratio.
+
+Advance only the best joint recipe, its strongest single intervention and the control to
+approximately 1B active parameters. Evaluate them at a new set of horizons around the predicted
+crossings. Before any large run, use lower bounds on unavoidable overhead and credible upper
+engineering limits on $S$ in \eqref{eq:project}. If even the optimistic case fails, stop that route
+for the stated target. Otherwise run the candidate directly under both caps, stopping at the first
+one reached, with a terminal decay scheduled for that horizon. For example, with $s_B=s_T=0.96$,
+$\pi=\nu=1$ and the overheads in the first row of Table~\ref{tab:hurdles}, the candidate can use at
+most $0.07/0.96$ of the reference training device-time to satisfy both tenfold targets. A pass at
+the exact cap tests the claim more directly than another unrestricted estimate of the multiplier. An
+inconclusive result warrants a new observation chosen for the uncertainty it can remove, subject to
+its price. If two admissible states on opposite sides of the decision share a possible bit threshold
+as in Section~\ref{sec:design}, measure numerical losses, improve precision or sample the reference
+instead.
+
+For the final test, freeze the candidate and the eligible 8B-scale references under the same
+deployment constraints. Use paired fresh seeds and disjoint evaluation documents. Plan for the
+smallest practically useful slack using pilot variability, then freeze the sample size and a
+simultaneous 95\% procedure. One conservative option is the variance-bound construction in
+Section~\ref{sec:identification} with $\delta=0.05$ and defensible prespecified variance ceilings.
+For $J$ scalar quantities, variance ceilings $\sigma_j^2$ on independent replicate measurements and
+desired half-widths $r_j>0$, take at least $\max_j\lceil J\sigma_j^2/(0.05r_j^2)\rceil$ replicates.
+This controls precision, with no guarantee of power at zero slack. A replicate includes its own
+independent evaluation sample for population claims. Conditional on a fixed test set it measures
+only training randomness. Pilot estimates alone do not guarantee variance ceilings. Estimate paired
+differences in loss and task scores and the two contrasts $kB_1-B_0$ and $kT_1-T_0$. First require
+simultaneous bounds certifying that every compared arm meets the absolute quality and deployment
+constraints. Then require upper bounds at most zero for both resource contrasts and for all excess
+losses and task deficits relative to tolerance at both targets. Include every claimed threshold,
+target, reference and task in the simultaneous analysis. Use fresh data after any further selection.
+This tests ratios of expected totals at fixed terminal recipes. A claim about optimized frontiers
+additionally requires bracketing the best eligible reference and bounding its cost from below. A
+comparison only to a purchased run must be labeled accordingly. Report absolute bills, elapsed
+hours, peak memory, device counts, operating failures and all task scores, including failed
+comparisons.
+
+The pilot may itself be too expensive for the intended claim. As a scale check, a single 8B,
+160B-token dense training run costs about $7.68\times10^{21}$ model FLOPs under the same convention.
+The nominal screen alone is 4.44\% of that reference, before the 1B experiments. The smaller
+overheads in Table~\ref{tab:hurdles} are assumptions to test against a separate bill and clock. If
+that entire screen were an extra candidate cost, it would preclude a hundredfold total FLOP
+reduction on the first job even with free final training. At least nine identical uses would be
+needed to bring the screen below 0.5\% of that reference per job, before any other charges. Even for
+a tenfold first-job FLOP saving, that same screen would leave only $10\%-4.43625\%=5.56375\%$ for
+all remaining work. Final training alone would need to use at most $1/17.97$ of the reference FLOPs.
+Amortizing expenditure cannot shorten the first project's critical path. For this reason our
+priority is the coupled data and execution experiment with an explicit tenfold stopping rule.
+Pursuing a hundredfold target would require evidence of a much larger change in the loss attained
+per executed operation, together with a separate reduction of setup and evaluation costs. The
+present measurements establish neither.
+
+The strongest conclusions of this study concern identification. Pairwise constant multipliers can be
+mutually impossible, small changes to the loss allowance can restore them, and repeated comparisons
+of one uncertain crossing have an irreducible width under adversarial positive error bounds. These
+claims are conditional on specified paths. The published panels do not identify a causal effect of
+model size, validate the proposed allocation policies or establish a universal multiplier. The
+decisive measurement is the quality reached by a combined recipe when the proposed budget is
+enforced.
+
+
+% References are embedded and sorted by first citation. No BibTeX run is needed.
+\begingroup
+\small\raggedright
+
+\begin{thebibliography}{99}
+\setlength{\itemsep}{.65pt plus .1pt minus .1pt}
+\bibitem{wen} K. Wen, D. Hall, T. Ma and P. Liang. \emph{Fantastic Pretraining Optimizers and Where
+to Find Them}. 2025, rev. 2026. \href{https://arxiv.org/abs/2509.02046v3}{arXiv:2509.02046v3}.
+\bibitem{mlperf} P. Mattson et al. \emph{MLPerf Training Benchmark}. MLSys, 2020.
+\href{https://arxiv.org/abs/1910.01500}{arXiv:1910.01500}.
+\bibitem{ho} A. Ho et al. \emph{Algorithmic Progress in Language Models}. NeurIPS, 2024.
+\href{https://doi.org/10.52202/079017-1856}{doi:10.52202/079017-1856}.
+\bibitem{gundlach} H. Gundlach et al. \emph{On the Origin of Algorithmic Progress in AI: Evidence
+from Language Model Pre-Training}. 2025, rev. 2026.
+\href{https://arxiv.org/abs/2511.21622v2}{arXiv:2511.21622v2}.
+\bibitem{lerope} P. Karypis et al. \emph{LeRoPE: Learnable RoPE Frequencies Improve Language
+Modeling}. 2026. \href{https://arxiv.org/abs/2607.10134}{arXiv:2607.10134}.
+\bibitem{dinse} G. E. Dinse and D. M. Umbach. \emph{Parameterizing Dose-Response Models to Estimate
+Relative Potency Functions Directly}. Toxicological Sciences 129, 447--455, 2012.
+\href{https://doi.org/10.1093/toxsci/kfs209}{doi:10.1093/toxsci/kfs209}.
+\bibitem{tao} C. Tao et al. \emph{Scaling Laws with Vocabulary: Larger Models Deserve Larger
+Vocabularies}. NeurIPS, 2024. \href{https://arxiv.org/abs/2407.13623}{arXiv:2407.13623}.
+\bibitem{token} T. Limisiewicz et al. \emph{Compute Optimal Tokenization}. Transactions on Machine
+Learning Research, 2026. \href{https://arxiv.org/abs/2605.01188}{arXiv:2605.01188}.
+\bibitem{durfee} D. Durfee, Y. Gao, A. B. Rao and S. Wild. \emph{Efficient Second-Order
+Shape-Constrained Function Fitting}. WADS, 2019.
+\href{https://arxiv.org/abs/1905.02149}{arXiv:1905.02149}.
+\bibitem{chiang} H. D. Chiang, K. Kato, Y. Sasaki and T. Ura. \emph{Linear Programming Approach to
+Nonparametric Inference Under Shape Restrictions: With an Application to Regression Kink Designs}.
+2021. \href{https://arxiv.org/abs/2102.06586}{arXiv:2102.06586}.
+\bibitem{mohr} F. Mohr and J. N. van Rijn. \emph{Fast and Informative Model Selection Using Learning
+Curve Cross-Validation}. IEEE Trans. Pattern Anal. Mach. Intell. 45, 9669--9680, 2023.
+\href{https://arxiv.org/abs/2111.13914}{arXiv:2111.13914}.
+\bibitem{viering} T. Viering and M. Loog. \emph{The Shape of Learning Curves: A Review}. IEEE Trans.
+Pattern Anal. Mach. Intell. 45, 7799--7819, 2023.
+\href{https://arxiv.org/abs/2103.10948}{arXiv:2103.10948}.
+\bibitem{bp} D. Bertsimas and I. Popescu. \emph{On the Relation Between Option and Stock Prices: A
+Convex Optimization Approach}. Operations Research 50, 358--374, 2002.
+\href{https://doi.org/10.1287/opre.50.2.358.424}{doi:10.1287/opre.50.2.358.424}.
+\bibitem{dumbgen} L. D\"umbgen. \emph{Optimal Confidence Bands for Shape-Restricted Curves}.
+Bernoulli 9, 423--449, 2003. Corrected text at
+\href{https://arxiv.org/abs/1312.6466}{arXiv:1312.6466}.
+\bibitem{ren} L. Ren, Y. Liu, Y. Shen and W. Chen. \emph{Rethinking Language Model Scaling under
+Transferable Hypersphere Optimization}. 2026.
+\href{https://arxiv.org/abs/2603.28743v2}{arXiv:2603.28743v2}.
+\bibitem{liu} J. Liu et al. \emph{Muon is Scalable for LLM Training}. 2025.
+\href{https://arxiv.org/abs/2502.16982}{arXiv:2502.16982}.
+\bibitem{qiu} S. Qiu, Z. Chen, H. Phan, Q. Lei and A. G. Wilson. \emph{Hyperparameter Transfer
+Enables Consistent Gains of Matrix-Preconditioned Optimizers Across Scales}. NeurIPS, 2025, rev.
+2026. \href{https://arxiv.org/abs/2512.05620v2}{arXiv:2512.05620v2}.
+\bibitem{flame} H. Kang, Z. Yu and C. Xiong. \emph{FLAME-MoE: A Transparent End-to-End Research
+Platform for Mixture-of-Experts Language Models}. 2025.
+\href{https://arxiv.org/abs/2505.20225v1}{arXiv:2505.20225v1}.
+\bibitem{hoffmann} J. Hoffmann et al. \emph{Training Compute-Optimal Large Language Models}. 2022.
+\href{https://arxiv.org/abs/2203.15556}{arXiv:2203.15556}.
+\bibitem{kaplan} J. Kaplan et al. \emph{Scaling Laws for Neural Language Models}. 2020.
+\href{https://arxiv.org/abs/2001.08361}{arXiv:2001.08361}.
+\bibitem{replication} T. Besiroglu, E. Erdil, M. Barnett and J. You. \emph{Chinchilla Scaling: A
+Replication Attempt}. 2024. \href{https://arxiv.org/abs/2404.10102}{arXiv:2404.10102}.
+\bibitem{pearce} T. Pearce and J. Song. \emph{Reconciling Kaplan and Chinchilla Scaling Laws}. 2024.
+\href{https://arxiv.org/abs/2406.12907}{arXiv:2406.12907}.
+\bibitem{nest} T. Chu, D. Pai and Y. Ma. \emph{Nested Sparsity for Scalable Pretraining and
+Continual Learning}. 2026. \href{https://arxiv.org/abs/2610.31818}{arXiv:2610.31818}.
+\bibitem{volkova} A. Volkova, M. Safaryan, C. H. Lampert and D. Alistarh. \emph{Towards Robust
+Scaling Laws for Optimizers}. 2026. \href{https://arxiv.org/abs/2602.07712v2}{arXiv:2602.07712v2}.
+\bibitem{eslm} M. I. Bal, V. Cevher and M. Muehlebach. \emph{ESLM: Risk-Averse Selective Language
+Modeling with Hierarchical Batch Selection}. Transactions on Machine Learning Research, 2026.
+\href{https://arxiv.org/pdf/2505.19893v2}{arXiv:2505.19893v2}.
+\bibitem{smelt} S. Wang et al. \emph{SMELT: Scaling Laws for Compute-Matched MoE Looped
+Transformers}. 2026. \href{https://arxiv.org/abs/2609.01343v3}{arXiv:2609.01343v3}.
+\bibitem{amdahl} G. M. Amdahl. \emph{Validity of the Single Processor Approach to Achieving Large
+Scale Computing Capabilities}. AFIPS, 483--485, 1967.
+\href{https://doi.org/10.1145/1465482.1465560}{doi:10.1145/1465482.1465560}.
+\bibitem{sparse} M. Madhyastha et al. \emph{To 2:4 Sparsity and Beyond: Neuron-level Activation
+Function to Accelerate LLM Pre-Training}. 2026.
+\href{https://arxiv.org/abs/2602.06183}{arXiv:2602.06183}.
+\bibitem{nsa} J. Yuan et al. \emph{Native Sparse Attention: Hardware-Aligned and Natively Trainable
+Sparse Attention}. 2025. \href{https://arxiv.org/abs/2502.11089v2}{arXiv:2502.11089v2}.
+\bibitem{hyscale} Y. Deng et al. \emph{HyScale: Scaling Long-Context Training for Learned Sparse
+Attention}. 2026. \href{https://arxiv.org/abs/2610.32057v3}{arXiv:2610.32057v3}.
+\bibitem{tian} C. Tian et al. \emph{Towards Greater Leverage: Scaling Laws for Efficient
+Mixture-of-Experts Language Models}. 2025.
+\href{https://arxiv.org/abs/2507.17702v4}{arXiv:2507.17702v4}.
+\bibitem{mtp} F. Gloeckle et al. \emph{Better \& Faster Large Language Models via Multi-token
+Prediction}. ICML, 2024. \href{https://arxiv.org/abs/2404.19737}{arXiv:2404.19737}.
+\bibitem{quartet} R. L. Castro et al. \emph{Quartet: Native FP4 Training Can Be Optimal for Large
+Language Models}. 2025, rev. 2026. \href{https://arxiv.org/abs/2505.14669v4}{arXiv:2505.14669v4}.
+\bibitem{sardana} N. Sardana, J. Portes, S. Doubov and J. Frankle. \emph{Beyond Chinchilla-Optimal:
+Accounting for Inference in Language Model Scaling Laws}. ICML, 2024.
+\href{https://arxiv.org/abs/2401.00448}{arXiv:2401.00448}.
+\bibitem{active} S. Li et al. \emph{Spend Less, Fit Better: Budget-Efficient Scaling Law Fitting via
+Active Experiment Selection}. COLM, 2026. \href{https://arxiv.org/abs/2604.22753}{arXiv:2604.22753}.
+\bibitem{greedy} A. Federgruen and H. Groenevelt. \emph{The Greedy Procedure for Resource Allocation
+Problems: Necessary and Sufficient Conditions for Optimality}. Operations Research 34, 909--918,
+1986. \href{https://doi.org/10.1287/opre.34.6.909}{doi:10.1287/opre.34.6.909}.
+\bibitem{partition} P. Tilli and D. Zucco. \emph{Optimal Partitioning of an Interval and
+Applications to Sturm--Liouville Eigenvalues}. 2019.
+\href{https://arxiv.org/abs/1905.02432}{arXiv:1905.02432}.
+\bibitem{facility} D. B. Shmoys, É. Tardos and K. I. Aardal. \emph{Approximation Algorithms for
+Facility Location Problems (Extended Abstract)}. STOC, 265--274, 1997.
+\href{https://doi.org/10.1145/258533.258600}{doi:10.1145/258533.258600}.
+\bibitem{wrap} P. Maini et al. \emph{Rephrasing the Web: A Recipe for Compute and Data-Efficient
+Language Modeling}. 2024. \href{https://arxiv.org/abs/2401.16380}{arXiv:2401.16380}.
+\bibitem{distill} D. Busbridge et al. \emph{Distillation Scaling Laws}. ICML, 2025.
+\href{https://arxiv.org/abs/2502.08606v2}{arXiv:2502.08606v2}.
+\bibitem{rl} Y. Miao et al. \emph{When to Stop Reusing: Dynamic Gradient Gating for Sample-Efficient
+RLVR}. 2026. \href{https://arxiv.org/abs/2605.19425}{arXiv:2605.19425}.
+\bibitem{synthetic} F. Kang et al. \emph{Demystifying Synthetic Data in LLM Pre-training: A
+Systematic Study of Scaling Laws, Benefits, and Pitfalls}. EMNLP, 2025.
+\href{https://arxiv.org/abs/2510.01631}{arXiv:2510.01631}.
+\bibitem{roberts} N. Roberts et al. \emph{Rewriting Scaling Laws for Synthetic Data with Compute and
+Data Constraints}. 2026. \href{https://arxiv.org/abs/2610.31867}{arXiv:2610.31867}.
+\bibitem{qin} T. Qin, K. Hamidieh and D. Alvarez-Melis. \emph{Bridging Compute- and Data-Optimal
+Pretraining}. 2026. \href{https://arxiv.org/abs/2607.25271}{arXiv:2607.25271}.
+\bibitem{repeat} N. Muennighoff et al. \emph{Scaling Data-Constrained Language Models}. 2023, rev.
+2025. \href{https://arxiv.org/abs/2305.16264v5}{arXiv:2305.16264v5}.
+\bibitem{lovelace} J. Lovelace et al. \emph{Prescriptive Scaling Laws for Data Constrained
+Training}. COLM, 2026. \href{https://arxiv.org/abs/2605.01640}{arXiv:2605.01640}.
+\bibitem{mix} J. Ye et al. \emph{Data Mixing Laws: Optimizing Data Mixtures by Predicting Language
+Modeling Performance}. ICLR, 2025. \href{https://arxiv.org/abs/2403.16952}{arXiv:2403.16952}.
+\bibitem{beyond} DatologyAI (P. Maini et al.). \emph{BeyondWeb: Lessons from Scaling Synthetic Data
+for Trillion-scale Pretraining}. 2025.
+\href{https://arxiv.org/abs/2508.10975v2}{arXiv:2508.10975v2}.
+\bibitem{group} Z. Yu, F. Peng, J. Lei, A. Overwijk, W.-t. Yih and C. Xiong. \emph{Group-Level Data
+Selection for Efficient Pretraining}. 2025, preprint version 2.
+\href{https://arxiv.org/abs/2502.14709v2}{arXiv:2502.14709v2}.
+\bibitem{groupfinal} Z. Yu, F. Peng, J. Lei, A. Overwijk, W.-t. Yih and C. Xiong. \emph{Group-Level
+Data Selection for Efficient Pretraining}. NeurIPS, 2025.
+\href{https://proceedings.neurips.cc/paper_files/paper/2025/file/e389ad5c08184ebecaf0640e01588489-Paper-Conference.pdf}{Proceedings
+version}.
+\bibitem{depth} D. Raposo et al. \emph{Mixture-of-Depths: Dynamically Allocating Compute in
+Transformer-Based Language Models}. 2024. \href{https://arxiv.org/abs/2404.02258}{arXiv:2404.02258}.
+\bibitem{null} M. Kilian, O. Mkrtchyan, L. Zettlemoyer, A. Shrivastava and A. Aghajanyan.
+\emph{Improving MoE Compute Efficiency by Composing Weight and Data Sparsity}. 2026.
+\href{https://arxiv.org/abs/2601.15370}{arXiv:2601.15370}.
+\bibitem{tst} B. Peng, T. Gigant and J. Quesnelle. \emph{Efficient Pre-Training with Token
+Superposition}. 2026. \href{https://arxiv.org/abs/2605.06546v2}{arXiv:2605.06546v2}.
+\bibitem{fusion} R. Hu. \emph{Format-Aware Fusion for Fast FP4 Pretraining}. 2026.
+\href{https://arxiv.org/abs/2610.00053v1}{arXiv:2610.00053v1}.
+\end{thebibliography}
+\endgroup
+\end{document}

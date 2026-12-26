@@ -1,0 +1,628 @@
+% Standalone amsart source. Compile with pdflatex at least twice.
+\documentclass[11pt,a4paper]{amsart}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs,microtype,xcolor,array}
+\newcolumntype{Y}[1]{>{\raggedright\arraybackslash}p{#1}}
+\definecolor{ink}{RGB}{19,67,92}
+\definecolor{sea}{RGB}{19,104,101}
+\usepackage[colorlinks=true,linkcolor=black,citecolor=ink,urlcolor=ink]{hyperref}
+\hypersetup{pdftitle={Tenfold Language Model Efficiency},pdfauthor={ulam.ai},
+pdfsubject={Architectures, training data and tests for a tenfold reduction in cost at matched quality}}
+\newtheorem{proposition}{Proposition}
+\newcommand{\arx}[1]{\href{https://arxiv.org/abs/#1}{\mbox{arXiv:\,#1}}}
+\newcommand{\git}[1]{\href{https://github.com/#1}{\textup{[code]}}}
+\newcommand{\hf}[2]{\href{https://huggingface.co/#1}{\textup{[#2]}}}
+\newcommand{\link}[2]{\href{#1}{\textup{[#2]}}}
+\newcommand{\E}{\mathbb E}
+\newcommand{\KL}{\operatorname{KL}}
+\newcommand{\bpb}{\mathrm{bpb}}
+\newcommand{\ind}{\mathbf{1}}
+\newcommand{\ten}{10\times}
+\raggedbottom
+\makeatletter
+\let\originalsetauthors\@setauthors
+\def\@setauthors{\begingroup\let\MakeUppercase\@firstofone\originalsetauthors\endgroup}
+\makeatother
+\title{Tenfold Language Model Efficiency}
+\author{ulam.ai}
+\date{}
+\begin{document}
+\begin{abstract}
+Can a general language model reach a larger model's task scores at one tenth of the training cost?
+We compare claims about training, tokenization, data selection, memory, reasoning and hardware using fixed quality targets.
+We propose a block model in which a large network updates infrequently while a small decoder revises predictions from recent evidence.
+Against the strongest local count predictor we tested, adding copy lookups every two tokens reduces coding loss by \(1.59\%\) on Python source and increases it by \(0.38\%\) on documentation.
+A 5.76 billion parameter design requires an estimated 6.59\% of a dense reference's principal training matrix operations at equal token count.
+The neural design remains untrained, so its ability to meet the quality target at this cost is unknown.
+\end{abstract}
+\maketitle
+
+\section{What would count as tenfold?}\label{sec:target}
+
+A useful test for an architectural breakthrough is to give the smaller budget to the new system and the larger budget to a strong competitor, then let both choose how to spend it. The hard part is deciding which work can disappear. A cheaper vocabulary may simply move work into a larger output layer. A shorter curriculum can hide the cost of a teacher. A network trained to retrieve facts can depend on an index larger than the network it replaces. Our main hypothesis is that retrieving a recently seen name, revising a prediction after a delimiter and deciding what a paragraph means require different amounts of computation and different update frequencies. Section~\ref{sec:plan} turns that observation into a model. Section~\ref{sec:experiment} tests its cheapest component and prices the expensive one. The remaining sections examine alternative routes, including ones that would make this model unnecessary. We draw selectively on primary studies and implementation reports available by 21 December 2026. Repository results refer to the specific configurations described here. We recompute the indicated ratios and run the count-model controls. Scores of published neural models come from the cited reports.
+
+Let \(a_j\) be a score on task \(j\) in percentage points, \(\ell_k\) a loss on domain \(k\), and \(\mathcal T\) the set of checkpoints meeting every prespecified lower bound \(a_j\ge t_j\) and upper bound \(\ell_k\le b_k\). For system \(i\), let \(C_i(h)\) include cumulative expenditure through checkpoint \(h\) in a single declared unit. Use the same target set and grid convention, with checkpoints dense enough to resolve an early pass. Report each method separately and use the least costly passing control for the headline comparison. The training claim is
+\begin{equation}\label{eq:first}
+ C_i^*=\min_{h\in\mathcal T_i}C_i(h),\qquad
+ C_1^*\leq 0.1 C_0^*,\qquad 0<C_0^*<\infty .
+\end{equation}
+Here \(\mathcal T_i\) is the passing subset of system \(i\)'s grid. Set \(\min\emptyset=+\infty\) for the observed grid. A failure to qualify leaves the underlying time to target censored at the last observation. In our proposed test, freeze targets from an independent reference run, allowing one point per accuracy and \(0.01\) additional bits per byte on each fixed text holdout. Re-evaluate the reference family against those relaxed targets too. Both margins are design choices. A single aggregate can mask a language, a reasoning skill or a memory task that has deteriorated. Even a pass says nothing definitive about unmeasured capabilities.
+
+We distinguish floating-point operations (FLOPs), accelerator-hours, elapsed time, energy, unique source bytes, bytes processed including repetitions, and deployment cost per successful request. A gain in one column carries no automatic credit in any other. Write \(d\) for the ratio of processed bytes at the chosen checkpoints, \(t\) for the ratio of model positions per byte, and \(f\) for the ratio of mean main arithmetic per position. Take means as ratios of totals on the actual runs. Let \(u_i\) be other arithmetic in units of the reference's main arithmetic. Then the all-in arithmetic ratio is \((dtf+u_1)/(1+u_0)\). This identity telescopes. It supplies no justification for multiplying three ratios estimated from unrelated experiments. In particular, if a new tokenizer shortens a sequence, attention must be repriced at that length, and if a new curriculum changes the domain mix, \(t\) must be measured again. Price teacher generation, data selection, indexing, repeated training and recovery. Report both the cost of the selected run and the cost of discovering it. For a service with one-time setup \(A_i\), mean request cost \(c_i\) and success probability \(q_i>0\), use \((A_i/N+c_i)/q_i\) for budgeted cost per expected success over \(N\) arrivals. Fix the workload including failed requests.
+
+\begin{table}[htbp]
+\caption{Six ways to obtain a large multiplier. The denominator determines what survives a change of baseline. Each entry refers to its own experiment.}
+\label{tab:claims}\small\centering
+\renewcommand{\arraystretch}{1.08}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lY{.27\linewidth}Y{.44\linewidth}@{}}
+\toprule
+Source & Reported or implied gain & What limits the inference\\
+\midrule
+NanoGPT~\cite{nano} & \(67.7\times\) shorter record run & Historical baseline, one validation loss, changed recipe and rules.\\
+Slowrun~\cite{slow} & \(10\times\) fewer distinct tokens & Repeated passes and a ten-member ensemble consume extra compute.\\
+Cartesia~\cite{cart1} & About \(10.8\times\) by arithmetic & Matches a final benchmark mean. The first joint pass is unknown.\\
+HRM-Text~\cite{hrm} & \(162\times\) by stated FLOPs versus one model & Different corpora, objectives and evaluation sources. The choice of comparator matters.\\
+Retrieval suite~\cite{fang} & \(11.10\times\) equivalent compute & Extrapolated MMLU fit with reranking and multiple samples.\\
+BitNet~\cite{bit} & \(12.39\times\) by arithmetic energy & A component estimate. Measured CPU token latency differs by \(2.24\times\).\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The clearest case of a large actual speedup is also among the narrowest. Track 1 of the \emph{modded-nanogpt} repository~\cite{nano} sets a FineWeb validation loss target of 3.28 on eight H100s. Records 1, 91 and 92 give 45, 1.126 and 0.665 minutes. The historical change is \(45/0.665=67.67\), while the last improvement is \(1.126/0.665=1.69\). The latter combines sampled softmax early in training, lower precision, an 84.6 million row \(n\)-gram table, an optimizer change, a shallower network and changes to execution. The rules evolved, including the timer after record 21. The reported loop time excludes warmup and about seven minutes of first-run compilation. The repository lists roughly 65B parameters for the lookup table alone. It would be misleading to attribute the full gain to the last architecture. At the opposite extreme Slowrun~\cite{slow} reports reaching a loss normally requiring one billion tokens with 100 million distinct tokens, using ten 1.8 billion parameter models and repeated passes. These records answer different questions about the limiting resource.
+
+At frontier scale, Meta's Muse Spark report~\cite{meta} fits smaller runs after changing architecture, optimization and data and estimates over an order of magnitude lower pretraining compute to a performance level relative to Llama 4 Maverick. Magic~\cite[Fig.~1 and note~1]{magic} reports a roughly fiftyfold match to DeepSeek V4 Pro Base in loss experiments on private code, papers and generated solutions to held-out mathematics problems. Its listed estimates \(9.67\cdot10^{24}\) and \(1.58\cdot10^{23}\) differ by \(61.2\times\), a ratio of two nominal budgets. The comparison uses \(6ND\) with \(N\) the active weights excluding token embeddings and multi-token prediction heads and \(D\) the training tokens. It does not separately price attention over position pairs. The loss of a solution written by another model does not measure the probability of solving the problem independently. Neither report supplies the controlled task-by-task training curves needed for~\eqref{eq:first}. Both make an independent reproduction valuable.
+
+A more transparent calculation is possible for Marin. Dial~\cite[Figs.~5--6]{dial} gives the dense Paloma macro-loss fit \(L(C)=1.65+117.8C^{-0.0966}\) with \(C\) in model FLOPs. The implied compute multiplier at measured loss \(l>1.65\) and cost \(C\) is \(M=(117.8/(l-1.65))^{1/0.0966}/C\). In Table~\ref{tab:marin} we apply this \emph{same} curve at each budget to the best displayed loss among the reported widths in a separate combined experiment~\cite{marin}. This assumes the same Paloma aggregation and FLOP conventions. It avoids transferring a gain at one width to a second, far larger run.
+
+\begin{table}[htbp]
+\caption{Distance from tenfold on a fitted dense reference. The rightmost column is the additional loss reduction required. The selected minimum in each row can be optimistic.}
+\label{tab:marin}\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrrrr@{}}
+\toprule
+\(C\) & Width & Observed \(l\) & Implied \(M\) & \(L(10C)\) & \(l-L(10C)\)\\
+\midrule
+\(10^{18}\) &512&3.392&8.81&3.3709&0.0211\\
+\(3\cdot10^{18}\)&768&3.221&8.56&3.1976&0.0234\\
+\(10^{19}\)&1,024&3.042&8.98&3.0277&0.0143\\
+\(3\cdot10^{19}\)&1,280&2.904&8.83&2.8890&0.0150\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The fit places these runs near a threshold whose uncertainty is material. The derivative \(\partial\log M/\partial l=-1/[0.0966(l-1.65)]\) explains the sensitivity. At \(10^{23}\) FLOPs and \(l=2.234\) the printed fit gives 7.22, against the report's 6.7 and its utilization-adjusted 3.6. Rounded coefficients and nominal budgets need not reproduce the internal calculation. Multiplying 6.7 by the reported \(2.1\times\) gain from a further bundle at \(3\cdot10^{19}\) gives 14.07, but no run at the larger budget measures that interaction. For the modified sparse recipe, the two fits printed in the May 31 discussion of~\cite{marin} illustrate the risk. Evaluating \(1.6+81.48C^{-0.0922}\) and \(1.6+88.90C^{-0.0941}\) at \(10^{23}\) gives 2.21724 and 2.20898. The second fit omits the smallest budget. These imply \(9.76\times\) and \(11.36\times\) under the dense curve. The same comment's projection table gives 2.252 and 2.213, which imply \(5.27\times\) and \(10.55\times\). The printed equations and table do not agree. Both fits extrapolate over 3,300 times beyond the largest fitted budget. A decisive test uses dense, original sparse and modified sparse models at common budgets, repeated seeds and identical evaluation, including throughput.
+
+
+\section{A block predictor with fast memory}\label{sec:plan}
+
+Suppose the prompt ends in \texttt{return user.} and two identifiers have appeared recently. A large network can suggest that a field name should follow. After observing the first few tokens of that name, a small decoder can discard one hypothesis and retrieve another. Waiting sixteen tokens before looking again wastes information. Running the whole network at every such change can waste arithmetic. We propose to separate the rate of global computation from the rate at which the model obtains fresh candidates. An important consequence is that a candidate absent from the current set cannot be recovered merely by improving the selector. We will measure how often this constraint matters in aggregate.
+
+The global and local separation has precedents in Block Transformer~\cite{block}, H-Net~\cite{hnet}, Byte Latent Transformer~\cite{blt} and Fast Byte Latent Transformer~\cite{fastblt}. Related work marginalizes competing generation mechanisms~\cite{ptr}, represents joint predictions by tensor decompositions~\cite{tensor} and uses probabilistic circuits for multiple bytes~\cite{circuit}. Switching among predictors has a long history in sequential prediction~\cite{share}. Our proposal combines a slowly refreshed continuous state, position-dependent corrections to one token distribution, a rapidly changing set of local continuations and an exact mixture over different rates of switching. We keep the expensive boundaries fixed. The proposed contribution is the combination and a test for rejecting an inadequate set of continuations, without a claim of priority for the parts.
+
+Fix a vocabulary \(V\) and a stream \(x_1,\ldots,x_n\). A \emph{frame} has \(G\) targets. An \emph{episode} has \(R\) targets, where \(R\) divides \(G\). Use \(G=16\) and \(R=2\) in the main design. Before predicting target \(t\), a two-layer causal encoder at local width \(w\) has processed the observed tokens through \(t-1\). Let \(h_i\) be its state after token \(i\), with a fixed start state for \(i=0\). At the beginning of each frame a deep causal Transformer takes one new input, a linear projection of the average of the mean and last \(h_i\) in the previous complete frame. Use a fixed start vector for the first input. One output \(z\) of width \(d\) serves the next \(G\) predictions. The trunk sees all preceding frame inputs and its own input. It never sees a summary of the targets to which its output is applied.
+
+\begin{figure}[htbp]
+\centering
+\begingroup\small
+\setlength{\unitlength}{0.00224\linewidth}
+\begin{picture}(444,99)
+\put(0,84){\makebox(103,11)[l]{Target position}}
+\multiput(108,80)(21,0){17}{\color{black!40}\line(0,1){3}}
+\put(108,80){\color{black!40}\line(1,0){336}}
+\put(118,89){\makebox(0,0){1}}\put(139,89){\makebox(0,0){2}}
+\put(160,89){\makebox(0,0){3}}\put(181,89){\makebox(0,0){4}}
+\put(202,89){\makebox(0,0){5}}\put(223,89){\makebox(0,0){6}}
+\put(244,89){\makebox(0,0){7}}\put(265,89){\makebox(0,0){8}}
+\put(286,89){\makebox(0,0){9}}\put(307,89){\makebox(0,0){10}}
+\put(328,89){\makebox(0,0){11}}\put(349,89){\makebox(0,0){12}}
+\put(370,89){\makebox(0,0){13}}\put(391,89){\makebox(0,0){14}}
+\put(412,89){\makebox(0,0){15}}\put(433,89){\makebox(0,0){16}}
+\put(0,58){\makebox(103,16)[l]{Global network}}
+\put(108,58){\color{ink}\rule{336\unitlength}{16\unitlength}}
+\put(108,58){\makebox(336,16){\color{white}One state from earlier frames}}
+\put(0,34){\makebox(103,16)[l]{Memory lookup}}
+\multiput(108,34)(42,0){8}{\color{sea!24}\rule{40\unitlength}{16\unitlength}}
+\put(108,34){\makebox(40,16){\(M_1\)}}\put(150,34){\makebox(40,16){\(M_2\)}}
+\put(192,34){\makebox(40,16){\(M_3\)}}\put(234,34){\makebox(40,16){\(M_4\)}}
+\put(276,34){\makebox(40,16){\(M_5\)}}\put(318,34){\makebox(40,16){\(M_6\)}}
+\put(360,34){\makebox(40,16){\(M_7\)}}\put(402,34){\makebox(40,16){\(M_8\)}}
+\put(0,10){\makebox(103,16)[l]{Local decoder}}
+\multiput(108,10)(21,0){16}{\color{ink!12}\rule{19\unitlength}{16\unitlength}}
+\multiput(108,10)(21,0){16}{\makebox(19,16){\(q\)}}
+\end{picture}
+\endgroup
+\caption{One frame. The first memory search \(M_1\) uses the prefix before target 1. Search \(M_2\) can use targets 1 and 2. At every position the local decoder and posterior use the observed prefix. The outer mixture accumulates evidence across all eight searches.}
+\label{fig:clock}
+\end{figure}
+
+A second projection broadcasts \(z\) at local width. Feed \(h_{t-1}\) plus that projection through two causal local decoder layers, normalize, and apply the transpose of the input embedding matrix followed by softmax. Denote the resulting strictly positive next-token distribution by \(q_t\). Local layers attend to the most recent 256 positions including their own. They retain their history across frames. No output of the decoder is required to construct the next frame input. Thus, with the training text given, all encoder states can be computed first, then all global states under a shifted causal mask, then all local outputs. Every target is scored. Generation still has a sequential local step for each token.
+
+From \(z\) one linear map produces eight prior logits and \(4G\) vectors of 128 log weights. The logits give a probability vector \(\pi\) by softmax. These eight choices are distributions over a common vocabulary, and share the same local network. Mode zero is \(q_t\). Modes 1--3 use earlier text. Just before an episode, search the current stream for previous occurrences of the most recent suffix, considering lengths eight down to two. Keep the three distinct continuation starts ordered by longest match then recency. Number the first target of the episode \(s\) and the first token of a candidate continuation \(j\). Require \(j+R\le s\), so even the final copied token precedes the query. A suffix of length \(l\) matches exactly when \(x_{j-l:j}=x_{s-l:s}\), using half-open slices contained in the stream. At offset \(i\) in the episode take the token \(y\) at offset \(i\) in the corresponding continuation. Its mode predicts \(0.05q_t+0.95\delta_y\), where \(\delta_y\) puts unit mass at \(y\). Missing modes equal \(q_t\). Neither matching nor ranking may inspect the proposed target. Roll the index forward as tokens become available, clearing it and all network state at stream boundaries.
+
+The other four modes change probabilities of vocabulary groups. Freeze a partition \(c:V\to\{1,\ldots,128\}\). A reproducible first choice orders tokens by training frequency with ties by token index, splitting into groups of equal cardinality. A semantic partition is a separate ablation. Write \(s_{t,a}=\sum_{v:c(v)=a}q_t(v)\). For log weights \(b_{m,i,a}\) from the plan at \emph{frame} offset \(i\), the corrected distribution is
+\begin{equation}\label{eq:tilt}
+ p_{m,t}(v)=q_t(v)\,
+ \frac{\exp b_{m,i,c(v)}}{\sum_{a=1}^{128} s_{t,a}\exp b_{m,i,a}} .
+\end{equation}
+All four distributions reuse the group sums. A vocabulary-sized output projection is required once. To score a teacher-forced target we need just its probability and the group sums. When sampling we can sum the group multipliers first, then add the copy masses at up to three indices. Coincident copies must have their masses added. This costs linear work in vocabulary size plus four short reductions. The full output softmax, index and reductions remain real costs.
+
+Let \(p_{m,t}\) denote any of the eight distributions. At the start of each episode let \(w_t=\pi\). For \(\beta\in\{0,1/8,1\}\) define a predictor with distribution \(P_{\beta,t}\) and posterior update after observing \(x_t\),
+\begin{equation}\label{eq:filter}
+ P_{\beta,t}(v)=\sum_m w_{t,m}p_{m,t}(v),\qquad
+ w_{t+1,m}=(1-\beta)\frac{w_{t,m}p_{m,t}(x_t)}{P_{\beta,t}(x_t)}
+                  +\beta\pi_m .
+\end{equation}
+Reset to \(\pi\) at an episode boundary. At \(\beta=0\) the identity of the mode persists within an episode. At \(\beta=1\) the model uses the same prior afresh every token. For a two-token episode \(E\) there is only one transition. Conditioning on whether a redraw occurs gives \(P_{\beta,E}=(1-\beta)P_{0,E}+\beta P_{1,E}\) for its likelihood. This saves an extra filter state. Apply the same identity to an unfinished episode and take the product of the mixtures across episodes. Mixing the two products once per frame would force the same redraw decision throughout. All distributions depend only on observed tokens, even though during training a vectorized implementation may have the rest of the text in memory.
+
+Let \(Q\) be the product of the \(q_t(x_t)\) over a frame and \(P_\beta\) the product of the corresponding \(P_{\beta,t}(x_t)\), including the resets. Use the frame likelihood
+\begin{equation}\label{eq:outer}
+ P=\tfrac14(Q+P_0+P_{1/8}+P_1).
+\end{equation}
+At each position the four outer weights are proportional to the four likelihoods of the \emph{observed frame prefix}. Equivalently, if \(F(u)\) is the right side of~\eqref{eq:outer} evaluated on the partial frame \(u\), predict \(v\) with probability \(F(uv)/F(u)\). Reset these weights only at frame boundaries. Averaging the four next-token distributions with fixed equal weights at every position would give a different model. Train on \(-\log P\), differentiating through the filters and common softmax, with discrete addresses fixed by the input. Implement the updates in log space or renormalize every step. A prompt ending inside a frame leaves an unfinished posterior. Preserve it for generation. A stream ending early is scored by its prefix, without assigning a special mode on the basis of its future length.
+
+For example, if the first token is twice as probable under the local decoder as under each chain, the next prediction uses weights \(0.4,0.2,0.2,0.2\). At a memory lookup inside a frame only the inner mode probabilities reset.
+
+\begin{proposition}\label{prop:guard}
+The predictor defines a causal probability law. Over a frame its code length in bits exceeds the smallest code length of the four component predictors by at most two. This price is independent of the number of memory searches. For any specified path of modes in a chain with \(0<\beta<1\), one may also bound the code length by the path's emission cost plus two bits and the negative base-two logarithm of the path probability.
+\end{proposition}
+\begin{proof}
+Conditionally on the past, start a mode with law \(\pi\). Within an episode keep the old mode with probability \(1-\beta\), otherwise draw again from \(\pi\). Bayes' rule gives~\eqref{eq:filter}. The transition probability from \(i\) to \(j\) is \((1-\beta)\ind_{i=j}+\beta\pi_j\), replaced by \(\pi_j\) on reset. Multiply these factors and the initial probability to obtain the path probability. Summing path probabilities times emission products gives the chain likelihood by induction. Applying the same argument to the single outer choice gives~\eqref{eq:outer} on every prefix. Each summand is nonnegative, so \(P\) is at least one quarter of any component and at least one quarter of any one weighted path. Taking logarithms proves both bounds.
+\end{proof}
+
+The guarantee is relative to the model's own \(q_t\) and other components. For \(G=16\) it allows \(0.125\) bits per token on complete frames. Restarting the outer mixture every two tokens would instead allow one bit per token. In either case a dense reference can be arbitrarily better. When the loss of an entire frame is used in training, future observations can influence a gradient, as in ordinary maximum likelihood. They must never determine a forward prediction at a preceding position.
+
+\begin{proposition}\label{prop:ceiling}
+Fix a scored sequence and the available distributions at each prefix. Any selector using convex combinations of them incurs at least
+\(\sum_t-\log_2\max_m p_{m,t}(x_t)\) bits. Moreover, in any vocabulary group with no copy atom at position \(t\), every mixture of the stated modes has the same within-group conditional distribution as \(q_t\).
+\end{proposition}
+\begin{proof}
+A convex average cannot exceed its largest summand value. In a group without a copy atom, every mode assigns each member \(v\) a group-dependent multiple of \(q_t(v)\). The mixture has the same property. Dividing by the total mass of that group cancels the multiple.
+\end{proof}
+
+The first bound permits a different hindsight choice for every target. It need not be the code length of a normalized predictor. It can rule out a better router without fitting one. The second bound isolates a failure on rare names. If the true next-token law is \(p^*\), the conditional excess log loss over that law is the Kullback--Leibler divergence \(\sum_v p^*(v)\log_2(p^*(v)/P_t(v))\). Splitting the logarithm into group and within-group terms gives a nonnegative group divergence plus the average within-group divergence. Thus every uncovered group contributes an unavoidable term \(p^*(a)\KL(p^*(\cdot\mid a)\Vert q_t(\cdot\mid a))\), in bits. Nonnegativity follows from \(\log u\leq u-1\). A stronger broadcast, a changed partition or a better retrieval set can alter this limit. Simply increasing the number of modes using the same partition cannot.
+
+
+
+A variant can address every token individually using the same number of predicted weights. For \(32{,}768=32^3\) tokens, write the frequency rank starting at zero in base 32 as \((a,b,c)\). In each corrected mode replace the 128 log weights in~\eqref{eq:tilt} by four vectors of length 32. Multiply \(q_t\) by \(\exp(u_a+v_b+w_c+r_{(a-b)\bmod 32})\) and normalize over tokens. The first three vectors can concentrate the mode arbitrarily closely on any one symbol by favoring its three digits. What is the fourth vector for? Even when every token has a distinct address, a short list of independent digit predictions can fail badly on a simple relation between digits.
+
+\begin{proposition}\label{prop:digits}
+At a prefix with uniform \(q_t\), let the desired distribution be uniform on triples with \(a=b\). With the fourth vector fixed at zero, every mixture of the eight modes has total variation distance at least \(1/2\) from this distribution. With a free fourth vector a single corrected mode can achieve distance \(1/101\).
+\end{proposition}
+\begin{proof}
+Without the fourth vector each corrected mode is a product law. The local law is another product and each copy adds at most one point mass, also a product. Pooling the local contributions gives at most eight products. On marginalizing out \(c\), the mixture has the form \(P_{ij}=\sum_{m=1}^8\lambda_m p_{mi}q_{mj}\), with probability vectors \(p_m,q_m\) and mixture weights \(\lambda_m\). Its overlap with the target marginal is
+\[
+ \sum_i\min(P_{ii},1/32)
+ \le \frac{1}{\sqrt{32}}\sum_m\sqrt{\lambda_m}\sum_i\sqrt{p_{mi}q_{mi}}
+ \le \sqrt{8/32}.
+\]
+The first inequality uses \(\min(x,y)\le\sqrt{xy}\) and subadditivity of the square root, the second Cauchy--Schwarz twice. Total variation is one minus overlap, equivalently half the sum of absolute differences. Marginalization cannot increase it by the triangle inequality. Finally set \(r_0=\log 3100\) with all other log weights zero. The resulting mode places mass \(3100/(3100+31)=100/101\) uniformly on the desired triples, giving the stated distance.
+\end{proof}
+
+The distance \(1/101\) concerns one corrected mode. At the first position of a frame, the full predictor reserves a quarter of its mass for the uniform local law. It therefore puts at least \(31/128\) outside the target support. As the inner prior concentrates on the constructed mode, the full predictor's distance tends to \(31/128+3/(4\cdot101)\simeq0.24961\). This is still strictly better than the lower bound \(1/2\) for the old mixture of product laws. This comparison is at a fixed prefix. A trained local model can learn the relation itself. The fourth vector spends part of the output budget on a relation chosen by the designer. A useful experiment would order tokens by script, lexical class and frequency before assigning digits, compare with a random permutation and select the fourth relation on training data alone. The projected weight count is unchanged. Normalization now needs a separate vocabulary reduction for each corrected mode, so accelerator time can rise. The companion program verifies the construction on all \(32^3\) symbols. The corpus experiment below uses neither type of correction.
+
+\section{An experiment and a training budget}\label{sec:experiment}
+
+We tested the following question before committing to a large model. If the set of cheap continuations goes stale, can perfect routing rescue it? The experiment removes both the neural network and the four neural corrections. It retains the searches, the posterior updates, the outer mixture and the separation between frame and episode. This is a small count-based language model that can be reproduced without downloading a checkpoint. The two corpora are different kinds of text from the same software distribution. They provide no independent evidence of broad language understanding.
+
+Use the CPython 3.12.16 library files with the checksums in Table~\ref{tab:corpus}. For source code, train on the thirty modules listed below and hold out \texttt{bisect}, \texttt{csv}, \texttt{dataclasses}, \texttt{heapq}, \texttt{inspect}, \texttt{statistics}, \texttt{textwrap} and \texttt{uuid}. The training stems in order are \texttt{abc}, \texttt{argparse}, \texttt{ast}, \texttt{calendar}, \texttt{cmd}, \texttt{code}, \texttt{codecs}, \texttt{colorsys}, \texttt{configparser}, \texttt{contextlib}, \texttt{copy}, \texttt{copyreg}, \texttt{difflib}, \texttt{enum}, \texttt{filecmp}, \texttt{fileinput}, \texttt{fnmatch}, \texttt{fractions}, \texttt{functools}, \texttt{glob}, \texttt{graphlib}, \texttt{ipaddress}, \texttt{keyword}, \texttt{pathlib}, \texttt{pprint}, \texttt{queue}, \texttt{random}, \texttt{shlex}, \texttt{string} and \texttt{tempfile}. For documentation, take the string values of \texttt{pydoc\_data/topics.py} in key order, encoded as UTF-8. Starting at zero, hold out every fourth value and train on the rest. Refit all counts and the vocabulary on each training split separately. Files may share idioms and boilerplate. This comparison measures predictions on the specified files with their ordinary repetitions intact.
+
+\begin{table}[htbp]
+\caption{Corpus checks. CRC32 is over the concatenated raw files or topic values in the stated order. A different Python distribution can give different results.}
+\small\centering\label{tab:corpus}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Split & Files or topics & Bytes & Tokens & CRC32\\
+\midrule
+Source training&30&918,666&418,090&\texttt{63d0bf36}\\
+Source evaluation&8&332,390&193,240&\texttt{a9936bed}\\
+Documentation training&59&358,107&158,751&\texttt{47e182c0}\\
+Documentation evaluation&20&159,274&90,012&\texttt{085adcfc}\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Scan greedily from the left for an ASCII letter or underscore followed by zero or more ASCII letters, digits or underscores, a run of one to three digits, a run of spaces, a run of tabs, or one remaining byte, in that order. Keep the 1,792 most common multibyte chunks, breaking frequency ties lexicographically by bytes. Fall back to the 256 single bytes. Verify exact decoding. Scan the entire file before splitting it into streams. Predictions are causal on the resulting token sequence. A longer raw byte prefix can change how its final identifier is segmented, so this is not a streaming byte encoder. The code length is for this canonical token sequence given file boundaries and token counts. It excludes vocabulary transmission and end markers. For context \(s\) let \(N_s\) count its continuations in training, \(D_s\) the number of distinct continuations and \(N_s(v)\) the count of \(v\). Start at \(1/2048\) and for lengths zero, one and two, when a suffix \(s\) of that length has been seen, replace the current probability \(p(v)\) by \((N_s(v)+D_s p(v))/(N_s+D_s)\). Training counts never span files. Keep them frozen at test time. Reset history and the search index at each file or topic and every 8,192 test tokens.
+
+Use the local distribution and three copy modes with prior \((1/2,1/6,1/6,1/6)\). All results aggregate negative log probabilities before dividing by total test bytes. The local model alone costs 2.46187 bits per byte on source and 1.87884 on documentation. Table~\ref{tab:micro} compares posterior updates within each retrieval schedule. In particular, comparing a fresh search every two tokens to a stale search every sixteen changes both the age of the candidates and which source spans are eligible. The latter search requires sixteen already observed tokens from each continuation start. This is a deliberate test of the full search rule.
+
+\begin{table}[htbp]
+\caption{Measured canonical bits per byte, lower is better. \(G=16\) throughout. The three middle predictors use~\eqref{eq:filter}. The mixture uses~\eqref{eq:outer}. Hindsight uses the best mode for each observed token and is a lower bound for selectors with that row's candidates.}
+\label{tab:micro}\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+Text & \(R\)& \(\beta=0\) & \(\beta=1/8\) & \(\beta=1\) & Mixture & Hindsight\\
+\midrule
+Source &1&1.85938&1.85938&1.85938&1.85584&1.39251\\
+&2&1.84450&1.84353&1.92409&1.84742&1.45174\\
+&4&1.90408&1.88601&2.04620&1.89456&1.57102\\
+&8&2.05449&1.98760&2.20520&1.99970&1.73233\\
+&16&2.22395&2.11494&2.36848&2.12253&1.90934\\
+\midrule
+Documentation &1&1.63924&1.63924&1.63924&1.62771&1.35280\\
+&2&1.63774&1.63555&1.67014&1.62720&1.38118\\
+&4&1.66780&1.65583&1.73772&1.65266&1.44406\\
+&8&1.73763&1.70727&1.83198&1.70833&1.53719\\
+&16&1.81058&1.76778&1.92823&1.76572&1.63238\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+On source, the causal two-token mixture costs 1.84742 against a sixteen-token hindsight floor of 1.90934. On documentation the corresponding values are 1.62720 and 1.63238. Proposition~\ref{prop:ceiling} therefore excludes \emph{every} convex selector on the stale bank as a way to match this particular fresh one on either file set. The gaps computed before rounding are 0.06191 and 0.00519 bits per byte. The fresh mixture beats the stale hindsight bound on six of eight files and twelve of twenty topics individually. Recomputing each aggregate after leaving out one evaluation unit at a time gives gap ranges \([0.04994,0.06922]\) and \([-0.00876,0.02529]\). The documentation result can therefore reverse from omitting a single topic. These ranges describe sensitivity, not confidence intervals. The result is conditional on the fixed local probabilities, candidate definition and observed sequences. It is not a bound for a trained neural replacement. In particular, modifying even one copy distribution changes the premise. The \(R=2\) mixture improves over the local counts on all eight source files and all twenty held-out topics. Relative to the local model the aggregate reductions are \(24.96\%\) and \(13.39\%\). Against a search every token the advantages shrink to 0.00842 and 0.00052 bits per byte, respectively. Their practical significance requires new data. The two-token choice uses about half as many queries. Both rates still insert all eligible positions into the search index.
+
+Two details of the original comparison change together with the lookup interval. Refreshing more often also permits more recent copies and restarts the inner filter more often. To separate them, keep \(G=16\) and reset the filter every two tokens throughout Table~\ref{tab:controls}. Let \(U\) denote the actual search interval and \(D\ge U\) the minimum distance to a continuation start. For a lookup at \(s\) require \(j+D\le s\). When \(U=16\), continue along the same copies across the seven internal resets. Thus \(U=D=16\) preserves the old per-token distributions and hindsight bound, even though its causal mixture differs from Table~\ref{tab:micro}. Comparing \(U=2\) and \(U=16\) with \(D=16\) changes the query schedule at common minimum distance. The fresh query can use newly observed suffixes, as intended.
+
+\begin{table}[htbp]
+\caption{Controls in bits per byte. Local omits the copy mechanism. The three pairs denote \((U,D)\) for the frame mixture. Floor is hindsight selection for \((16,16)\). Lower is better. All comparisons within a row share the local law.}
+\label{tab:controls}\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrr@{}}
+\toprule
+Text & Local law & Local & \((2,2)\) & \((2,16)\) & \((16,16)\) & Floor\\
+\midrule
+Source & Frozen &2.46187&1.84742&1.85697&2.19974&1.90934\\
+& Adaptive &2.11598&2.13964&2.14055&2.14861&1.99385\\
+& Pooled &1.72337&1.69588&1.69745&1.74518&1.54187\\
+\midrule
+Documentation & Frozen &1.87884&1.62720&1.63767&1.79956&1.63238\\
+& Adaptive &2.06213&2.08394&2.08757&2.08800&1.96345\\
+& Pooled &1.56371&1.56970&1.57467&1.59011&1.45786\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+With the frozen local law, the fresh query at \(D=16\) still beats the stale hindsight bound on source by 0.05236 bits per byte. On documentation it falls short by 0.00529. The leave-one-out ranges are \([0.04152,0.06084]\) and \([-0.01598,0.01342]\). Frequent search still beats the causal stale mixture on both corpora. A hindsight floor below the fresh score establishes only that this particular impossibility argument fails. It supplies no causal way to attain the floor.
+
+We also challenged the assumption that the local predictor cannot itself exploit within-file repetition. For each token, initialize the probability at its frozen value. Apply the same suffix interpolation as above for context lengths zero through eight using only earlier continuations from this stream. Update each count after scoring and clear online counts at stream boundaries. This defines the adaptive law. The pooled law averages the adaptive and frozen probability vectors at each position. We added this control after inspecting the adaptive results. All copy modes use the corresponding local law as their fallback. The adaptive law alone improves the frozen baseline on source but degrades it on documentation. Adding the default \((2,2)\) copies to this adaptive law raises loss on all eight files and all twenty topics. The pooled predictor is the strongest of the three local controls on both sets. Adding the default copies lowers its aggregate source loss from 1.72337 to 1.69588, a \(1.59\%\) reduction, with wins on all eight files. Documentation loss instead rises from 1.56371 to 1.56970, with wins on just five topics. Under pooling the stale hindsight bound is lower than the fresh score on both sets. This is a risk for a neural decoder that already learns to copy. A useful retrieval test must measure the improvement over the best affordable local predictor.
+
+Other failures appear in Table~\ref{tab:micro}. At \(R=16\), independently mixing the modes on documentation gives 1.92823, worse than ignoring the copy bank. At \(R=2\) on source, the switching chain alone beats the protected mixture by 0.00390. Protection has a price. Restarting the outer weights as often as the memory improves neither of the \(R=2\) results, giving 1.87223 on source and 1.63620 on documentation. We developed the choice of rates on these files. We added the documentation check after inspecting the original source result. Both sets informed the final design. Treat them as development evidence. The companion program \texttt{tenfold\_audit.py} also checks all \(32\) words of a five-step binary model against all \(3^5\) latent paths for each switching rate, verifies marginal consistency under prefix truncation and checks~\eqref{eq:tilt} on 100 random examples. Its \(R=32,64\) diagnostics increase \(G\) to \(R\). On a four-token synthetic frame with six symbols, three groups and all eight modes, the program compares the filter with all \(8^4\) paths per chain, including repeated and missing copies. For the gradient of log likelihood it averages the mode log-probability derivatives under posterior path weights, including the outer local component. Central differences of the filtered score at step \(10^{-5}\) agree to within \(10^{-8}\) on all 24 local logits. Direct scans of 1,640 observed prefixes also reproduce the indexed lookups. These tests cover the probabilistic head and search, leaving neural training and throughput untested.
+
+We now price the neural design independently. Set \(n=8{,}192\), \(|V|=32{,}768\) with the same byte-fallback subword tokenizer in every neural arm. Take a dense reference with 32 layers of width 4,096 and gated feed-forward width 11,008. Every fourth layer attends globally, the others within 1,024 positions. Use four query heads per key--value head, head width 128, rotary positions, bias-free matrices, unit-gain root-mean-square normalization before each residual branch, and input and output embeddings tied. A gated feed-forward map has the form \(W_o[(W_v x)\odot\operatorname{SiLU}(W_gx)]\), where \(\operatorname{SiLU}(a)=a/(1+e^{-a})\). The wide candidate has the same deep layers with global attention at all frame positions. The narrow candidate has 24 such layers of width 3,072 and feed-forward width 8,192. Both use four local layers of width \(w=768\), hidden width \(g=2{,}048\) and head width 64, keeping the same query to key--value ratio. Local rotary positions count tokens and global positions count frames. Set the rotation base to 10,000 and the normalization constant under the square root to \(10^{-6}\).
+
+For a layer with width \(d\) and hidden width \(f\), let \(W(d,f)=2.5d^2+3df\). The query and output projections contribute \(2d^2\), the two smaller key and value projections \(d^2/2\), and the feed-forward map the rest. Write \(J(l,r)=lm-m(m-1)/2\), \(m=\min(l,r)\), for the number of allowed causal pairs in \(l\) positions with window \(r\), including self. Count a multiply-add as two operations and each forward product plus its two gradients as three times the forward cost. An allowed pair incurs \(12d\) operations for scores, value sums and their gradients across query heads. With \(D=4{,}096\) and \(F=11{,}008\), the dense reference therefore costs
+\begin{equation}\label{eq:dense}
+ C_0=6\{32W(D,F)+|V|D\}+
+       \frac{12D}{n}\{8J(n,n)+24J(n,1024)\}
+\end{equation}
+per target. For a candidate with \(L\) deep layers there are \(s=n/G\) global states. Define the applied matrix counts at local and global rates by
+\(A=4W(w,g)+|V|w\) and \(H=LW(d,f)+2wd+d(8+512G)\). The last two terms charge both bridges, the shared prior and all four position-specific corrections. The principal training arithmetic is
+\begin{equation}\label{eq:plan}
+ C(G)=6A+\frac{48w}{n}J(n,256)
+       +\frac{6H}{G}+\frac{12dL}{n}J(s,s).
+\end{equation}
+The count \(A+H\) covers the stored matrix parameters, excluding fixed positional, normalization and start constants. We count complete frames with \(G\mid n\), charging both bridges even on the first frame. The output embeddings are charged once as a matrix product per token. Input gathers are additional memory operations. The cost \(6d\cdot512\) of emitting the corrections per token does not vanish as \(G\) grows.
+
+\begin{table}[htbp]
+\caption{Calculated, equal-token training budgets. Weights are in billions and arithmetic in GFLOPs per target. The last column is the maximum relative token exposure compatible with tenfold savings if additional candidate costs equal \(1\%\) of reference main cost, with no reference extras.}
+\small\centering\label{tab:cost}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+Design & \(G\) & Stored & GFLOPs & Fraction & Reciprocal & Exposure limit\\
+\midrule
+Reference &1&5.805&37.573&1.0000&1.00&---\\
+Wide&4&5.735&9.240&0.2459&4.07&0.366\\
+Wide&8&5.744&4.680&0.1246&8.03&0.723\\
+Wide&16&5.761&2.476&0.0659&15.18&1.366\\
+Wide&32&5.794&1.392&0.0371&26.99&2.429\\
+Narrow&4&2.439&4.119&0.1096&9.12&0.821\\
+Narrow&8&2.445&2.162&0.0575&17.38&1.564\\
+Narrow&16&2.458&1.226&0.0326&30.64&2.758\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The two most useful comparisons are wide at sixteen and narrow at eight. Their reciprocals \(15.18\) and \(17.38\) are ratios of matrix operations at fixed token count. Neither measures training speed or quality. One retains almost all the stored capacity. The other spends slightly less while doubling the frequency of global updates. In the wide case the four terms in~\eqref{eq:plan} are 0.29963, 0.00929, 2.14147 and 0.02521 GFLOPs. The full model's ability to reason across a frame is the unresolved question. Its deep layers see \(1/16\) as many states. At equal exposure the narrow eight-token design uses about \(42.1\%\) of the reference's matrix weights. The wide design tests reduced computation at nearly unchanged storage. Information already lost in pooling, a name absent from memory or a rare mathematical step outside the local window could dominate accuracy. For a benchmark near chance, even matching a reference would be uninformative. Use a stronger reference or harder learning curve whenever a ceiling or floor obscures discrimination.
+
+Let \(r=C(G)/C_0\), \(y\) be candidate exposure relative to the reference's first pass, and \(h\) the fraction of that exposure replaced by work at the reference rate. The condition \(y[(1-h)r+h]+u_1\le 0.1(1+u_0)\) shows how little full-rate recovery is affordable. With \(y=1\) and zero extras, wide sixteen allows \(h\le 0.03652\). With a ten-percent full-rate phase and \(u_1=0.01,u_0=0\) its ratio is 0.16930. A 20\% increase in exposure at wide sixteen and the same fixed extras leaves room for just \(h\le (0.09/1.2-r)/(1-r)\simeq0.00975\). Conversely wide eight needs about \(28\%\) fewer tokens even with no full-rate phase at that overhead. A data improvement is worth more there than a further reduction in dispatch time if arithmetic is the constraint. Costs for the index, softmax, reductions, filtering, optimizer, masking, calibration and activation recomputation must be measured. Holding \(u_1\) fixed in this sensitivity test assumes a fixed total allowance, not a per-token fee. On equal hardware, if useful operation rate is a fraction \(\eta\) of the reference under the same accounting, time ratio equals arithmetic ratio divided by \(\eta\). At \(r=0.06589\) plus one percent, halving utilization makes the ratio about 0.152. Tenfold time savings require \(\eta\ge0.759\).
+
+The denominator is just as consequential. Suppose an optimized competitor reaches the same targets at fraction \(\kappa\) of the dense reference's main cost. With equal token exposure relative to the dense run, no recovery phase and \(u_1=0.01\), a tenfold claim now requires \(\kappa\ge10(r+0.01)\). The thresholds are 0.759 for wide sixteen and 0.675 for narrow eight. If the competitor halves the dense budget, the gains shrink to \(6.59\times\) and \(7.40\times\), respectively, even assuming both candidates qualify. A comparison only to the dense reference could therefore give the wrong decision.
+
+
+\section{How much work can a token replace?}\label{sec:token}
+
+A token can represent several words, one character, a fraction of a character, the contents of a thumbnail or a learned patch of bytes. A fair comparison starts with the same documents. Let a deterministic encoder \(e\) map a byte string \(x\) to tokens whose decoding is \(x\). The canonical score is \(-\log_2 P(e(x))/|x|\) for an agreed boundary convention. If a proper distribution over terminated token strings admits multiple encodings of \(x\), then the probability of \(x\) is the sum over its encodings. The canonical score with termination is therefore an upper bound on the marginalized loss. For conditional completion after a byte prefix \(x\), the probability of continuing with \(y\) is the mass of all strings beginning with \(xy\) divided by the mass beginning with \(x\). Tokens that straddle the join can matter~\cite{byte}. This ratio requires positive prefix mass. A ratio of canonical token probabilities does not generally give this conditional. In a deployment test freeze the prompt tokenization and score the actual model interface. For byte likelihood comparisons identify which marginal or canonical convention was used.
+
+A mechanical route to ten times fewer symbols is intrinsically limited for unpredictable text. For an injective code with a vocabulary of size \(V_0\), fixed length \(l\) gives at most \(V_0^l\) messages. For a random document \(X\) with encoded length \(L\), the entropy in bits satisfies \(H(X)=H(L)+H(e(X)\mid L)\le H(L)+\E L\log_2 V_0\), because the length is a function of the code and a uniform distribution maximizes entropy on a finite set. For fixed-size documents with four bytes per reference token, a tenfold reduction at 65,536 entries would allow just \(16/40=0.4\) bits per byte apart from length information. A uniform random byte stream has eight. If both sides know \(Z\), the same proof gives \(H(X\mid Z)\le H(L\mid Z)+\E L\log_2 V_0\). A fixed dictionary can reduce coding inefficiency. Only informative side information reduces source uncertainty, by \(H(X)-H(X\mid Z)\) bits. Charge the cost of constructing, transmitting and accessing it. A continuous visual embedding is a different channel. The number of positions alone says little about its bandwidth.
+
+A strong test for word-based compression is a fixed byte budget and a fixed output-layer budget. SupraTok~\cite[Tables~6--8]{supra} raises characters per token in Turkish from 3.52 to 5.42 at 100,000 entries but only from 1.30 to 1.36 in Chinese. At 64,000 entries an illustrative Nemotron example with 9,130 versus 10,736 tokens suggests \(1.18\times\) fewer steps at equal work per step. Schmidt, Tanner and Pinter~\cite{boundless} reduce the time to fit BoundlessBPE on 1 GB from 4.7 CPU days to 603 seconds. That can change the economics of searching over vocabularies. Even a free tokenizer fit would leave the neural training run to be paid for. Increasing \(V_0\) by a factor \(k\) while reducing the number of predictions by \(c\) multiplies the dense output product by \(k/c\) at fixed width. It is often necessary to change the output distribution itself.
+
+A more ambitious direction is to learn a different segmentation in each context. Cartesia~\cite[Figs.~7--8]{cart1} compares a two-stage byte H-Net with SmolLM3. At 3.67 versus 3.08 billion parameters, the stated rates are 4.44 and 4.36 training GFLOPs per byte. The H-Net reaches the reported final six-task mean at roughly one trillion reference-token equivalents against about eleven trillion. Use 11T as a rounded endpoint throughout this illustration. Under a common byte conversion this implies \(11(4.36/4.44)=10.80\). For a tenfold first-pass saving, if the one-trillion figure is exact the baseline must first qualify no earlier than \(10(4.44/4.36)=10.18\) trillion. An earlier crossing at eight trillion gives \(7.86\times\). At the final endpoint only \(8.0\%\) of the candidate's main arithmetic remains available for extra work if the reference incurs none. The outer stages consume \(43\%\) of the H-Net's cost. The H-Net uses a reconstruction of the first-stage data mixture throughout. SmolLM3 uses three phases and a later learning-rate decay. In a separate fitted comparison by the same group~\cite[Fig.~17]{cart2}, matching a byte loss on OLMES gives \(9.60\times\) against an isotropic byte model, \(2.06\times\) against byte-pair encoding (BPE), and \(1.84\times\) against a BLT-like architecture. Those three figures describe different references for one improvement. The BLT-like comparison also leaves out the cost of training and running its boundary model.
+
+There is evidence against pushing the compression ratio uniformly upward. Limisiewicz et al.~\cite[Eq.~7, Table~3 and Fig.~7b]{tok} estimate different optima at \(10^{20}\) FLOPs, 3.71 bytes per latent for English and 8.09 for Hindi in their monolingual analysis. At \(2\cdot10^{21}\) training FLOPs and approximately matched inference arithmetic per byte, their 3.3B four-byte configuration beats a 6.7B eight-byte alternative on HellaSwag, 70.6 to 68.6. In the multilingual comparison of Lee et al.~\cite[Tables~1--2, 5--6]{equity}, BLT processes 42B patches versus 72B BPE tokens on the same corpus yet consumes 160 versus 68 normalized training hours. XCOPA falls from 61.03 to 53.30. On the same corpus the morphological encoding MYTE raises mean English-to-Southeast-Asian translation BLEU from 13.39 to 14.77. It uses 269B tokens and 300 hours versus BPE's 72B and 68 hours, or \(4.41\times\) the training time after normalization to eight H200s. These are reasons to choose a language-balanced score and measure throughput on actual text. Even on a shared vocabulary, the 24B-baseline study in ConceptMoE~\cite[Fig.~11]{concept} reports 50.8 at target compression two and 47.7 at four. Its compute reallocation omits attention-map products. A global update every sixteen subwords is an aggressive extrapolation. The proposed local network must carry much more of the predictive burden.
+
+One route around that tradeoff is to teach a model from a compressed view but deploy it on raw bytes. Proxy Compression~\cite[Table~2]{proxy} compares models at 320B symbols on RefineCode. At 7B, a neural proxy and the tokenizer model both reach 21.3 on HumanEval+ and 36.0 on MBPP+, against 14.6 and 32.5 for ordinary bytes. At 1.5B the proxy gives 14.0 and 24.1 versus 17.1 and 28.0 for the tokenizer. Matched symbols can expose models to different documents. The Bolmo conversion~\cite{bolmo} instead reuses an existing Olmo checkpoint, first freezing the global network. Roughly 9.8B reference-token equivalents in the frozen phase and 39.3B in full training describe exposure. The authors estimate first-stage cost per token at about two thirds of the second stage's, since some gradients must pass through the frozen network. Include the parent when comparing from scratch. A useful experiment for our architecture would pay for both views on a small calibration portion, align the global states on the same byte endpoints, remove the auxiliary view and measure the recovery cost. Pay for both forward passes and all gradient paths.
+
+Rendering text into images takes the idea further. DeepSeek-OCR~\cite[Table~2]{ocr} reports 96.8\% OCR precision on fourteen English pages in the 900--1,000-token bin at \(9.7\times\) compression and 85.9\% at \(15.1\times\). Precision of transcription cannot establish that the answer to an exact-value question survived. LensVLM~\cite[Tables~1, 21--22]{lens} selectively expands regions from thumbnails. At 9B, seven-task QA moves from 72.4 with text to 31.3 with the visual representation alone at nominal fivefold compression, recovering to 68.9 with expansion at an effective factor of 4.3. On code QA, 65.6 with text becomes 26.1 in zero-shot transfer at nominal tenfold compression, effectively \(6.3\times\) after extra reads. Training with 8,000 code traces brings it to 42.7. A useful redesign would keep addresses, numbers and code identifiers as exact symbols alongside the image and charge both channels. A decode-aware analysis~\cite{optic} finds longer generated answers can also absorb savings. Even granting a \(c\)-fold acceleration of the entire prompt stage, let \(b>0\) be old decode cost divided by old prompt cost and \(r_d\) the decode cost multiplier. The total ratio is \((1/c+br_d)/(1+b)\) before image encoding. At \(c=10\) and \(r_d\ge1\) every positive decode cost misses tenfold.
+
+\section{When training data substitute for computation}\label{sec:data}
+
+The most promising data intervention changes what the model must learn from an example. A question with a checked answer may teach an operation more directly than many pages in which the operation occurs incidentally. But task formatting can also train a model to complete short exercises while neglecting extended argument, style and rare knowledge. Both possibilities arise in HRM-Text~\cite[Tables~1, 3--4]{hrm}. The 1B recurrent network sees 40B distinct tokens and 60B presentations. Its main run is assigned \(10^{21}\) FLOPs. The paper compares it to Llama 3.2 3B at \(162\cdot10^{21}\) and Olmo 3 7B at \(252\cdot10^{21}\). The estimated gaps in arithmetic dwarf tenfold. The task data below show why the first comparison deserves reproduction and why the second changes the conclusion.
+
+\begin{table}[htbp]
+\caption{HRM-Text's cross-family comparison~\cite[Table~4]{hrm}. All numbers are reported scores in percent. The sources and evaluation procedures are not uniform across models.}
+\small\centering\label{tab:hrm}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrrr@{}}
+\toprule
+Model & MMLU & ARC-C & Hella. & Wino. & BoolQ & DROP & GSM8K & MATH\\
+\midrule
+HRM-Text 1B &60.7&81.9&63.4&72.4&86.2&82.2&84.5&56.2\\
+Llama 3.2 3B&58.0&69.1&47.1&52.4&76.2&45.2&77.7&48.0\\
+Olmo 3 7B&65.8&81.6&72.7&64.6&85.4&71.5&75.5&40.0\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The small model wins all eight displayed comparisons against Llama. A comparison within the study~\cite[Table~1]{hrm} gives each arm 60B training positions. The recurrent 1B also beats the deep 3B Transformer on all eight tasks, including 60.73 versus 56.67 on MMLU and 84.53 versus 75.66 on GSM8K. Here the nominal arithmetic ratio is just \(1.1\times\) despite the threefold difference in parameter count. The authors report a single HRM-Text checkpoint. They flag overlap on DROP at the 13-gram threshold but not at 20~\cite[Table~7]{hrm}. Scores are 81.1 on 5,904 clean items and 85.5 on 2,960 high-overlap items. The subsets can differ in difficulty. Against Olmo, HRM-Text loses 5.1 points on MMLU and 9.3 on HellaSwag. The arithmetic comparison charges repeated module executions, but upstream production of the ingested instructional data needs separate accounting. A small public repository of 120 hand-written prompts~\cite{probes} records a mean output length of 17.2 tokens and frequent problems with requested constraints in its direct test. Its prompting and serving harnesses differ and the author calls for testing the official modes. Use it to design adversarial prompts, without treating it as a matched evaluation. A more decisive replication should interleave long open responses, compositional instructions, novel facts and answerable problems with near-identical unanswerable controls.
+
+Within the paper the clearest evidence of interaction uses a factorial comparison. Hold the conditional response objective fixed. Prefix language modeling (PrefixLM) lets prompt tokens see the whole prompt while response tokens remain causal. Under the authors' matched estimated budgets, compare ordinary causal attention to PrefixLM for the Transformer and for the recurrent model. Define the interaction on the score scale as the second change minus the first. On MMLU this gives \((60.73-50.60)-(53.15-47.72)=4.70\) points. On GSM8K it gives \((84.53-79.91)-(75.06-69.75)=-0.69\). An interaction can even reverse sign across the same two tests. The score calculation does not identify a multiplier in training cost. The Transformer comparison has room for 170B presentations versus 60B under the recurrent recipe. At deployment every recurrent call still runs. Truncated backpropagation can spare gradients on earlier visits while changing the training signal. For eight equal-cost module calls of \(P\) applied weights and gradients through only the last \(k\), the main products cost \((16+4k)P\) per token versus \(48P\) through all eight. Here \(P\) counts one module, half the recurrent core's nonembedding weights. HRM-Text increases \(k\) from two to five~\cite[Sec.~2.1]{hrm}, so these products cost between one half and three quarters of full backpropagation. The threefold limit with vanishing gradient work is hypothetical. Price embeddings and attention separately.
+
+Selecting a tenth of a corpus appears to offer the desired factor by construction. Table~\ref{tab:pre} illustrates the difficulty with a particularly informative run. PRESELECT~\cite[Table~1 and Appendix~A.6]{pre} uses losses under several pre-existing models to identify predictive examples, then learns a cheap selector. At nominal 1B parameters the 30B selection is within one point or better on six displayed tasks against 300B random tokens, yet loses 4.1 on LAMBADA. This screen uses the printed scores, with ARC-C exactly at the tolerance. The stronger 90B DCLM-filtered reference also exposes deficits of 2.7 and 3.2 on LAMBADA and SciQ. Selecting 90B clears the screen against random 300B on all seven displayed tasks. These are endpoint comparisons. A wider test~\cite[Table~12]{pre} with both arms at 30B shows a different risk. Selection raises mean accuracy from 37.2 to 40.3 but lowers HellaSwag from 40.0 to 38.9 and PIQA from 69.2 to 67.7. The seven-task comparison does not certify performance on that wider set.
+
+\begin{table}[htbp]
+\caption{Seven displayed accuracy columns from the RefinedWeb experiments~\cite[Table~1]{pre}. Numbers of tokens refer to the training run after selection.}
+\label{tab:pre}\small\centering
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
+\toprule
+Recipe & ARC-E & ARC-C & MMLU & LAMBADA & RACE & SciQ & BBH\\
+\midrule
+Random 300B&42.2&27.8&24.5&27.6&22.3&70.9&12.8\\
+DCLM 90B&47.6&27.5&26.3&26.2&22.7&74.7&13.3\\
+Selected 30B&48.0&26.8&26.0&23.5&27.7&71.5&16.2\\
+Selected 90B&49.2&27.5&26.0&27.0&25.0&75.4&17.2\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The selector study estimates \(1.8\cdot10^{20}\) FLOPs to label 0.6B tokens once. This equals the main \(6ND\) proxy for a nominal one-billion-weight dense student trained on 30B tokens, where \(N\) counts applied weights and \(D\) counts training positions. Ignoring CPU filtering, the multiplier for \(m\) training runs sharing a single labeling pass is \(10/(1+1/m)\), about five for a single run under this proxy. The 90B recipe gives \(300/(90+30)=2.5\) for one use. For comparison, DoReMi~\cite[Fig.~3]{doremi} reaches the five-task mean of its 8B baseline's 200,000-step endpoint within 75,000 steps. Charging the two small proxy trainings at 8\% of the full run gives \(0.375+0.08=0.455\) at that checkpoint under their convention. The earliest pass on each task remains to be measured. D4~\cite[Sec.~4.3]{dedup} reports 4,300 A100-hours saved gross at 6.7B for an instruction-and-answer perplexity target and 888 hours of embedding cost. That leaves 3,412 before CPU work. A system that makes the student ten times cheaper also makes a fixed selector ten times more costly relative to the student.
+
+Generative curation~\cite{filter} can extract \(13.5\times\) as many usable tokens as DCLM from a fixed crawl. This matters when clean data run out. It gives no corresponding decrease in the number of passes. FinePhrase~\cite[Tables~7, 10]{phrase} reports producing 486B tokens in roughly 14,700 H100-hours against a cited alternative's 400B in 352,000. The ratio of generation rates is about 29.1. At small student scale, pure tutorial rewrites score 12.32 on the paper's cloze aggregate, a half-natural mix 14.30, and DCLM 13.77. A larger supply of the pure rewrite would have missed the useful intervention. At 32 generations per document, Kim et al.~\cite[Fig.~5]{megadoc} estimate data multipliers of \(1.48\times\) for rephrasing, \(1.64\times\) for stitching rephrasings and \(1.80\times\) for inserting rationales between document segments. These are separate treatments on a fitted loss curve in the infinite-compute limit. Each experiment optimizes a different scarce resource.
+
+A teacher of applied size \(N_t\) labeling \(D\) tokens for a student of size \(N_s\) adds roughly \(2N_tD\) forward operations to \(6N_sD\). At \(N_t/N_s=10\), a student seeing a tenth of the baseline tokens costs \(0.1(1+10/3)=0.433\) of ordinary training before teacher creation, rejected samples and longer rationales. Distillation scaling experiments~\cite{distill} likewise distinguish already available teachers from one-off training. A radical alternative is to generate whole families of exercises by executing cheap programs. Sample a typed operation tree, compute its exact result, change a single operand, and ask both questions with and without irrelevant context. Split by operation composition before making any surface variants. Keep inverse and inconsistent instances, and grade intermediate invariants as well as answers. An opaque neural teacher is then needed only where the generator cannot supply a check. Compare with the same examples shuffled into ordinary text, a response-only Transformer and a recurrent student at the same charged cost. Gains on new compositions would support algorithm learning. Gains confined to familiar templates would argue for a narrow tool instead.
+
+
+
+A second design changes the organization of the training distribution. Give each long source document a family of short, contrasting tasks with a common prompt prefix. Train all branches in one forward and backward computation. Choose paired questions that force the same evidence to support different transformations, for example retrieving an initial value and then recomputing it after a specified edit. A prefix can be encoded exactly once when tokenization, positions, masks and stochastic choices are shared, all branches use the same weights, and the model has no branch-dependent capacity decision. Give every identical loss term the sum of its original occurrence weights. At a fork, the same parent logits \(z\) can be followed by different labels \(y_j\). With original weights \(w_j\) including length normalization, use \(-\sum_jw_j\log\operatorname{softmax}(z)_{y_j}\), whose gradient is \((\sum_j w_j)\operatorname{softmax}(z)-\sum_j w_j e_{y_j}\) for one-hot vectors \(e_{y_j}\). Multiplying one child's loss by the number of branches would generally be wrong. Keep the copy index and filter state branch-specific after the fork. In reverse mode the adjoints from all children add at their common parent. Applying the chain rule there gives precisely the sum of the separate gradients, before clipping. The equality can fail under branch-specific dropout, per-batch expert capacity, independent optimizer steps or a bidirectional prefix allowed to see the differing questions. On collected software engineering trajectories, Tree Training~\cite[Fig.~7]{tree} reports average training speedups of \(6.3\times\) for the dense Qwen3-32B and \(6.2\times\) for the sparse Qwen3-30B against independent packed branches. This excludes generating the trajectories. The practical serialization and boundary issues are also documented in Prompt Trees~\cite{trees}.
+
+\begin{proposition}\label{prop:variance}
+Suppose each example costs one unit, of which fraction \(f\) can be shared exactly across \(m\) branches. The speedup for replaying those same branches is \(S=m/[f+m(1-f)]\). Suppose instead that the alternative is to sample independent documents. For a fixed scalar component of the per-example gradient assume a common mean, common positive variance \(\sigma^2\), average within-family pairwise correlation \(\rho\) and independence across families. At a fixed cost, ignoring rounding, the ratio of independent-sample variance to family-sample variance for the mean gradient is \(S/[1+(m-1)\rho]\), provided the denominator is positive.
+\end{proposition}
+\begin{proof}
+A family costs \(f+m(1-f)\). Its gradient sum has variance \(m\sigma^2+m(m-1)\rho\sigma^2\) by expanding the square. Divide by \(m^2\) and then by the number of families affordable. The independent alternative divides \(\sigma^2\) by the same budget in single-example units. Taking the ratio gives the result.
+\end{proof}
+
+At \(m=32\) and \(f=0.95\), the exact replay gain is \(12.55\times\). A correlation of just 0.05 brings the variance gain down to \(4.92\times\). To retain tenfold requires \(\rho\le0.00822\) approximately. This is a fixed-parameter calculation in one gradient direction. It does not imply a corresponding time to quality. It suggests designing task families to diversify gradients \emph{after} sharing their expensive evidence. On a disjoint pilot, estimate within-family correlations along fixed random directions and along held-out validation gradients, then randomize documents between random and deliberately contrasting task families. Include generation and selection costs. When the main model already compresses documents, recompute \(f\) from the reduced prefix cost. Counting both full prefix savings would double count the same work.
+
+
+\section{Which knowledge needs weights?}\label{sec:mem}
+
+An alternate design would give each kind of memory a separate job. Store recently observed strings in an exact index, factual passages in an addressable corpus, and transformations of those facts in a recurrent neural network. A controller chooses between a local continuation, a document read, an execution step and a direct answer. For factual questions require a supporting location, preserve the unmodified query and permit a second read if two passages conflict. Test updates by swapping the authoritative document and checking both the new answer and continuity on unrelated questions. Withhold entity combinations, version dates and whole source families. The central engineering question is whether the smaller neural component can learn which evidence is decisive. Compression of the fact store cannot by itself teach that operation.
+
+Infini-gram~\cite[Table~1]{infini} offers a striking comparison. On the Pile test set with a common tokenizer, Llama 2 7B goes from perplexity 5.83 to 4.66 using counts over the Pile and RedPajama. The 70B model alone gives 4.65. This is almost a tenfold substitution in neural parameter count at one loss target. Yet the same count resource improves 70B to 3.95. At seven bytes per indexed token, 1.8T tokens require roughly 12.6 TB. The authors report digressions in open generation. Infini-gram mini~\cite[Table~1]{mini} reduces index storage using the FM-index, reporting 36.884 TB for 83.059 TB of text and 98.8 CPU node-days of construction. These are storage and search results. The COUNT~\cite[Sec.~4.1 and Table~7]{count} feeds weighted token representations to the network. A 797.5 GB host table in its throughput study retains \(52{,}008/55{,}836=93.1\%\) of baseline training throughput. A batched host lookup in training has a different latency budget from a cold search on every generated token. We restrict the proposed local search to an 8,192-token stream. Its latency still requires measurement.
+
+A test of factual substitution comes from Fang et al.~\cite[Tables~2, 5--7 and 11]{fang}. At \(5.64\cdot10^{21}\) model FLOPs their smaller model scores 48.73 on MMLU unaided and 60.63 with retrieval. A larger run at \(1.90\cdot10^{22}\) scores 60.21 unaided. This looks like a \(3.37\times\) training comparison before index costs. Restrict retrieval to the exact smaller training subset and the first score with retrieval becomes 58.6, missing 60.21 by 1.61 points. A similarly sized random store gives 59.0. This distinction separates reuse of seen text from access to additional facts. In another experiment the Llama 3.1 8B Instruct score moves from 71.6 to 76.6 with retrieval, 77.7 with reranking, 81.0 with self-consistency and 82.1 with diversified sampling. Inverting the paper's bounded sigmoid for \(u=0.716\) and \(v=0.821\) yields
+\begin{equation}\label{eq:sig}
+ M=\left(\frac{(v-0.25)/(0.9407-v)}
+                  {(u-0.25)/(0.9407-u)}\right)^{\log(10)/0.7968}
+   \simeq 11.10 .
+\end{equation}
+Indeed, the log odds after rescaling to the two asymptotes are affine in \(\log_{10} C\) with slope 0.7968, where \(\log\) in the exponent denotes the natural logarithm. Retrieval alone gives a reported \(2.78\times\) under this fit. The full comparison transfers the fit across model families and extrapolates beyond its data. Using the source's midpoint \(2.48\cdot10^{22}\), the inverse at score \(s\) is \(2.48\cdot10^{22}[(s-0.25)/(0.9407-s)]^{\log(10)/0.7968}\). The two implied budgets are \(2.04\cdot10^{23}\) and \(2.27\cdot10^{24}\) FLOPs. The second is about \(3.09\times\) the largest calibration budget, \(7.34\cdot10^{23}\). The corresponding subject estimates range from 5.68 in humanities to 15.72 in STEM. Charging the extra calls would further change deployment economics.
+
+The index can cost more to build than the smaller model. With an \(N_e\)-weight embedder, \(D_r\) indexed tokens and an \(N_s\)-weight generator trained on \(D_s\) tokens, the leading one-time ratio is \(N_eD_r/(3N_sD_s)\). Singh et al.~\cite[Table~7]{mem} estimate \(3.20\cdot10^{20}\) FLOPs for 20B tokens embedded by an 8B model against \(1.35\cdot10^{21}\) for the 3B generator, or 24\%. At 30M the ratio is 11.85 with 0.60B indexed tokens. One way to test an alternative is to index everything lexically, learn a small address encoder on cache misses and embed only high-value partitions. Freeze the query distribution used for that choice and test a different one. If an index costs \(A\) and saves \(s\) per successful request at fixed success rate, its break-even volume is \(A/s\) successes, or \(A/(q s)\) arrivals at common success probability \(q>0\) and \(s>0\). Include updates and failures in the per-success accounting. A retrieval benchmark must exclude answer leakage. RETRO~\cite[Table~4]{retro} explicitly warns about the 3.92 WikiText-103 test perplexity with MassiveText, compared with 18.97 using Wikipedia retrieval and 22.96 for its baseline.
+
+Can a model write to its weights as it reads instead? End-to-end test-time training~\cite[Fig.~1 and Table~2]{ttt} demonstrates \(2.7\times\) faster prefill at 128K on H100 with comparable language-model loss, but its single passkey, number and identifier retrieval scores there are 0.06, 0.05 and 0.03 versus 0.99, 0.86 and 0.64 for full attention. A plausible division of labor uses a resettable fast-weight state for recurring transformations and an exact append-only store for literals. Add queries that refer to overwritten values and measure state reset between documents. No update may see an answer before that answer is scored. This separates adaptation from ordinary full-context attention and guards against a severe failure of average loss as a proxy for memory.
+
+Sparsely active networks offer another way to retain knowledge. A mixture of experts stores \(E\) feed-forward modules and applies \(k\) per token. If the original feed-forward fraction of cost is \(f\), and the ratio of active hidden widths is \(a\), the best arithmetic ratio from that change alone is \(1-f+fa\), before routing. Adding experts at unchanged active width changes capacity but leaves this ratio at one. Thus a tenfold result by sparsity alone needs \(f\ge0.9\) even if the remaining expert products become free. For the dense reference of~\eqref{eq:dense}, the feed-forward term is \(6\cdot32\cdot3DF\), about 69.1\% of the total. Removing it entirely would leave a factor of only about 3.24. Global rate reduction can act on the attention and projections as well. If the trunk already runs once per sixteen tokens, price any further expert reduction only on that smaller trunk bill.
+
+Balanced expert loads can conceal a training failure. Jin et al.~\cite[Tables~1 and 7]{starve} attach a temporary language-modeling objective early in a 60B sparse network. A 10,000-step intervention in 90,000 steps lowers loss from 1.7251 to 1.7016 and raises an eight-task mean from 38.32 to 41.66. Removing the routed outputs of the first two layers at evaluation barely changes the baseline on their separate MMLU audit but sharply impairs the auxiliary model. This suggests a high-value test for our own system. Disable the global broadcast, the corrections and the memory separately. Balanced use or attractive posterior weights need not imply useful computation. The sparsity sweep of Nakamura et al.~\cite{spar} also shows that reasoning loss can be nonmonotone as experts are added even where general loss improves. The relevant comparison includes a smaller dense model selected for the same training budget.
+
+Weight reuse can lower storage while raising arithmetic. In SMELT~\cite[Table~5]{smelt} a small sparse study varies the number of visits to a middle block, reducing width as visits increase. Those changes are confounded. Losses for one through four visits are 1.9445, 1.9257, 1.9385 and 1.9360, with corresponding DCLM Core scores 24.92, 27.57, 27.15 and 27.30. More visits do not monotonically improve this frontier. Mixture-of-Recursions~\cite[Table~7]{mor} reports 48.4 for an adaptive 0.87B configuration versus 48.9 for 1.61B dense at equal reported forward FLOPs, with 26B versus 20B tokens and a 1.9-point HellaSwag deficit. Both parameter counts exclude embeddings. Systems work matters too. FacetMoE~\cite[Table~8]{facet} reports 1.46, 1.03 and 0.75 cumulative training-step hours on the same 1.05B-token fine-grained expert job for BF16 all-to-all, MXFP8 HybridEP and its own approach. Startup, validation and checkpoints are excluded. Once a sparse experiment reports actual end-to-end time, the communication gain realized in that run cannot be applied a second time.
+
+\section{Buying expensive computation only when needed}\label{sec:serving}
+
+A smaller model can do most of the work if it can identify the few requests for which it needs help. Suppose a cheap answer costs \(c\) relative to a reference answer of cost one and escalation costs an additional \(b>0\), including verification. A tenfold budget per arrival permits escalation on a fraction \(p\le\min\{1,(0.1-c)/b\}\) when \(c\le0.1\), and is infeasible otherwise. If the cheap answer has already been produced, the reference call usually costs the full extra unit. With \(c=0.025\) that leaves 7.5\% of requests. Even a perfect escalation policy that fixes every escalated error can gain at most 7.5 accuracy points. If the cheap model is ten points behind, this design is impossible at a one-point tolerance.
+
+\begin{proposition}\label{prop:route}
+Let \(X\) contain all information available to the decision maker, including any cheap draft. For an escalation define \(g(X)\) as the conditional expected increase in correctness and \(b(X)>0\) as conditional expected extra cost. Assume both integrable. For fixed \(\lambda\ge0\), escalate when \(g(X)>\lambda b(X)\), decline when the reverse strict inequality holds and randomize on ties. This rule obtains the largest expected gain among policies of no greater expected extra cost.
+\end{proposition}
+\begin{proof}
+Let \(a\) be the stated escalation probability and \(a'\) any other probability. Pointwise \((a-a')(g-\lambda b)\ge0\). Hence \(\E[(a-a')g]\ge\lambda\E[(a-a')b]\ge0\) when the alternative spends no more.
+\end{proof}
+
+For cost per expected success, take zero setup costs and fix the reference success probability \(q_0>0\). Let \(q_s>0\) be the cheap model's success rate. Under policy \(a(X)\) the success probability is \(q_s+\E[ag]\), assumed positive. With \(\tau=0.1/q_0\), the budget now requires \(c-\tau q_s\le\E[a(\tau g-b)]\). The right side is at most \(\E[\max(\tau g-b,0)]\), attained by escalating only when \(\tau g>b\). This is an exact feasibility test with known conditional effects and no other constraints. Protected task scores impose further restrictions.
+
+High uncertainty alone is insufficient. A difficult question on which both systems fail has zero expected gain. With a fixed price and a 7.5\% allowance, recovering five percentage points requires an average gain of \(0.05/0.075=2/3\) among escalations. Estimate the gain on paired runs of both systems, including occasions where the larger model changes a correct answer to an error. Hold out entire task families when fitting the decision rule. Report the curve for every protected task. A pooled optimum can neglect a rare language. For group guarantees impose separate lower bounds on improvement in each group and fit the constrained allocation on validation data. Proposition~\ref{prop:route} covers one decision. For sequential reads or recurrent updates, both effects must include the resulting changes in future costs and outcomes under specified continuation policies. A one-step estimate alone does not justify a sequence of greedy decisions.
+
+A concrete design would train a small model to compile natural-language requests into short typed programs. The executor checks dimensions and exact invariants, returning a compact trace to the model. Standardize the cost of rejected programs and abstain if a check fails. Program-aided language models~\cite[Table~1]{pal} raise Codex from 65.6 to 72.0 on GSM8K and from 23.1 to 61.2 on the larger-number GSM-HARD by using executable programs. The large change on the perturbation identifies where a tool might substitute for an expensive trajectory. A valid program can encode the wrong question. Counterfactual tests should change units, scope, an exception or an irrelevant number while preserving syntax. A related idea is to distill search into reusable intermediate targets. In TRM-Planner~\cite[Tables~2 and 15]{trm}, a 7M model's ARC-AGI-1 public pass-at-two moves from 43.1 to 48.1. The study's compute-matched control reaches 45.13, and distilling cached rollouts gives 47.13 versus 48.13 for the best planning configuration. That last difference is one point. The teacher, cache and student cost \(319.7+652.0+283.9=1{,}255.6\) H200-hours, with a 424 GB cache. The attraction of a tiny deployed solver depends on amortizing the offline search.
+
+Output compression can be large on a narrow workload. With Claude 3.5 Sonnet, Chain of Draft~\cite[Tables~1 and 3]{draft} reduces mean sports-understanding output from 189.4 to 14.3 tokens while the score rises from 93.2 to 97.3. The \(13.24\times\) length change corresponds to \(3.6/1.0=3.6\times\) latency. On GSM8K, 190 to 39.8 tokens costs 4.4 points. A hidden thought vector can likewise consume a full serial step. A sensible control for any proposed latent reasoning architecture replaces each prompt-dependent vector by a fixed learned vector, keeps depth, causal access and number of passes unchanged, and measures the paired difference. For models that revise an answer, compare with repeated sampling and voting at the same measured budget.
+
+Parallel prediction changes synchronization. Gloeckle et al.~\cite[Tables~1, S2--S3]{multi} report a \(10.84\times\) decoding speedup from self-verification in a 32-head 7B byte model at batch 16 on held-out code, with 15.35 bytes per forward pass against the same model using one head. The timed run uses greedy decoding. The quality comparison selects temperatures separately using test scores. HumanEval pass-at-one for models trained with one, eight and 32 byte heads is 18.1, 21.8 and 17.2, respectively. In the diffusion study d3LLM~\cite[Tables~3--4]{diff}, GSM8K chain-of-thought generation on H100 improves from 27.9 to 288.9 tokens per second against LLaDA, with 72.6 versus 73.1 accuracy. Against the 57.3 tokens per second of Qwen2.5-7B-Instruct at 74.1, the throughput gain is \(5.04\times\). On A100 it is \(183.3/50.4=3.64\times\). Mean request costs additionally require the lengths. WeDLM~\cite[Secs.~6.2, 6.4 and Fig.~5a]{wedlm} distinguishes one-token-per-step benchmark results from parallel operation. Its parallel GSM8K measurements give 92.3\% accuracy at \(1.97\times\) speedup and about 80\% near \(3.2\times\). A faster operating point has to pass the quality screen in its own right.
+
+Prompt pruning has its own hard limit. The TokenGate repository~\cite{gate} reports a five-example needle search with first-token time 1,533.6 to 137.2 ms at roughly 32K input tokens and 100 retained positions. If subsequent decoding takes the same \(D\) milliseconds, tenfold total speed requires \(10(137.2+D)\le1{,}533.6+D\), or \(D\le17.96\) ms. On a larger 150-example 16K needle test, keeping 100 or 2,000 positions gives \(8.1\times\) or \(6.3\times\), respectively. On 450 code-completion examples the repository reports \(3.8\times\) and edit similarity 0.550 versus 0.587 for the adapted unpruned model and 0.285 for the original base. The last comparison changes fine-tuning as well as pruning. If almost all tokens are disposable, ask first why the application needs to send them. A structured index may be an even cheaper comparator.
+
+
+\section{Hardware changes the question}\label{sec:physical}
+
+A reduction in FLOPs can coexist with an increase in cost. Conversely, an equally long computation can be valuable if it avoids expensive communication or moves to cheaper arithmetic. A low-bit training claim should specify the precision of forward activations, stored weights, gradients, accumulators, master weights and optimizer state separately. Suppose a layer has three equal matrix products, one forward and two backward. Accelerating only the first by threefold gives a best-case gain of \(3/(2+1/3)=9/7\) before all other work. Thinking Machines Lab~\cite{tml} describes a native four-bit forward path for experts and reports 8\% pretraining and 20\% reinforcement-learning speedups against MXFP8. Zhang et al.~\cite[Table~1]{fp4} give an especially useful control. On Hopper the four-bit format compresses activation storage and communication. The matrix products still use FP8. With the same recomputation policy a 671B model on Hopper delivers 1,157 tokens per second per GPU in FP8 and 1,156 in MXFP4. Memory use falls from 74.2\% to 59.4\%, allowing less recomputation and then 1,302 tokens per second. The latter is a \(1.125\times\) gain from the revised execution plan. The saved recomputation cannot be charged again.
+
+The ternary BitNet b1.58 2B4T report~\cite[Table~1 and Appendices~A--B]{bit} compares 0.4 against 2.6 GB of non-embedding weights for Qwen2.5 1.5B Instruct. Estimated matrix-operation energy for 512 tokens is 0.028 versus 0.347 J. The separate CPU timings for decoding 128 tokens on an i7-13800H are 29 and 65 ms per output token. MMLU is 53.17 versus 60.25. An independent experiment~\cite{rapl} measuring idle-subtracted CPU package energy reports 1.961 versus 2.473 J per decoded token using different precision and hardware. That \(1.26\times\) comparison addresses a different system boundary from the \(12.39\times\) operation estimate. A defensible energy experiment measures wall power, host memory, accelerator power and achieved task scores with the same prompts, batch policy and latency constraint. If the large network is loaded once per plan, queues of simultaneous plans may improve device utilization, but queuing delay belongs in the latency report.
+
+Phase lengths impose another check. Madhyastha et al.~\cite[Table~2 and Sec.~5.1]{sparse} report a 7B schedule with 10,000 sparse and 38,000 dense steps. The six-task average is 0.652 versus 0.651. The table gives a factor of 1.387. Suppose the \(2.2\times\) per-iteration estimate discussed for 1B also held at 7B. For equal 48,000-step schedules with dense-step time unchanged, the implied factor would be \(48/(38+10/2.2)=1.128\). Even zero-cost sparse steps would cap it at \(48/38=1.263\). A different denominator or additional changes are required to reconcile the larger entry under these assumptions. We give it no credit in the training budget.
+
+One physical route beyond tenfold is to change where state resides. Zhu et al.~\cite{mmf} report fivefold throughput and 28-fold lower energy for generation on a multichip neuromorphic system against edge-GPU Transformers. Quality experiments through 2.7B, memory estimates at 14B and cross-platform energy are distinct observations. Abreu et al.~\cite[Tables~1--2]{loihi} show why the stage matters on the same H100. At 370M, batch one and length 16K, their matrix-multiplication-free model processes prompts at 84,600 versus 60,500 tokens per second. It generates at 13.5 versus 20.9, consuming 9.8 versus 8.2 J per token in generation. Optical Transformers~\cite{light} study hardware noise and projections for stationary weights. If photon cost per multiply-accumulate scales inversely with width, the optical contribution for a square map scales linearly with width. Halving width then saves a factor of two in that contribution. Reprogramming weights after every optimizer step changes the physical premise. A plausible first use is a long-lived frozen network producing plans for many streams, with recent memory and correction weights on a conventional device. Charge conversion, data movement, refresh and idle time.
+
+An optimizer can also change the number of examples needed at fixed architecture. The Muon scaling study~\cite{muon} estimates roughly 52\% of AdamW compute for matching loss under its fits. Wen et al.~\cite[Fig.~4 and Table~5]{opt} find a much smaller token advantage in their setup, with downstream means 66.98 versus 67.15 at 1.2B and 193B tokens. A planner receives gradients aggregated over many predictions, so its update statistics can differ substantially from those of a full-rate network. Retune the learning rate at each scale. Report optimized controls for both choices and measure optimizer time separately. Any optimizer effect that shortens the required horizon already appears in \(d\) in Section~\ref{sec:target}.
+
+\section{The experiments that could decide the question}\label{sec:program}
+
+We would fund three experiments in order. The first is a replication of the two-stage H-Net and the task-formatted recurrent model with common evaluation and a data ledger. The second isolates whether a long interval between global updates is tolerable when recent memory stays fresh. The third compares an indexed small model with a larger closed-book model after pricing data, retrieval and extra inference. The hypotheses differ. The first seeks better learning from each unit of text, the second removes most deep evaluations of the same text, and the third moves some knowledge outside the network. The first two can be tested independently before a joint run. The third changes deployment requirements and needs its own workload.
+
+\begin{table}[htbp]
+\caption{Prespecified comparisons for the proposed experiments. Each escalation in scale should depend on the indicated observation.}
+\small\centering\label{tab:decide}
+\renewcommand{\arraystretch}{1.08}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}Y{.216\linewidth}Y{.328\linewidth}Y{.365\linewidth}@{}}
+\toprule
+Hypothesis & Control at the same budget & Reason to stop or redirect\\
+\midrule
+A learned representation needs less text & BPE, cross-word BPE and fixed byte patches, identical document order & An early reference pass reduces the gain below tenfold, or a protected language fails.\\
+Global plans last sixteen tokens & Global updates every four or eight, plus a matched small dense model & Trained local errors grow with offset and retrieval or group corrections cannot close the gap.\\
+Posterior updates help & One shared local head, independent mixtures, fresh copies without tilts & Removing the filter leaves held-out scores and calibration unchanged.\\
+Repeated evidence is useful & Same branches independently executed and separately sampled documents & Correlated gradients or generation cost erase the advantage over distinct documents.\\
+Memory can replace width & Both sizes with and without the same store & Only a larger or contaminated store crosses the target, or host costs eliminate the benefit.\\
+Selective reasoning saves cost & Direct answer, equal-budget voting, tool use and full escalation & Even the best hindsight allocation under the price limit misses a protected task.\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+For a first neural pilot, divide the deep network widths, feed-forward widths and depths of both the reference and the wide candidate by four. Also divide local widths by four. Keep four local layers, 32,768 vocabulary entries, the 128 groups, and the same numbers of attention heads by dividing head widths by four. Use 8,192-token streams, 128 streams per update and 10,000 updates with common shuffled file order. A starting optimizer is AdamW with coefficients \(0.9,0.95\), weight decay 0.1 on matrices, gradient norm clipped at one, 200 warmup steps to \(3\cdot10^{-4}\), then cosine decay to a tenth of peak. Give each control the same separate hyperparameter budget. Replicate the selected configurations with at least three paired seeds. At pilot dimensions, rescaling~\eqref{eq:dense}--\eqref{eq:plan} gives 122.16M weights and 0.90441 GFLOPs per target for the reference, against 105.23M and 0.08746 for \(G=16\). The vocabulary and correction costs are relatively larger at this scale. The ratio is 0.09670, rising to 0.10670 if the candidate alone spends an extra one percent of reference cost. At \(G=8\) it already reaches 0.13883 before extras. The 10,000 updates give 10,485,760,000 targets per run. Use the pilot to reject weak mechanisms early.
+
+Before training, freeze source revisions, a language-stratified tokenizer fit, document-level decontamination, loss weights, the treatment of packed boundaries and a common test harness. A proposed byte mix for a diagnostic run is 40\% English prose, 25\% multilingual text balanced across eight prespecified languages, 20\% code and 15\% mathematics and scientific text. This is a proposed test distribution. It requires separate sensitivity runs with a deployment mix. Compare on identical raw documents, then again at identical measured budgets. For conditional models, score the same suffix bytes given the same prompt bytes in every arm. Bidirectional attention may see only the conditioning prefix. A conditional suffix score cannot certify whole-document loss. Require full causal scores for that target or report a separate conditional comparison. Keep a second untouched test set of newly written tasks and mechanically varied programs. When using synthetic traces, record the producing checkpoint, sampling budget, rejection fraction, prompt length, reuse count and whether the same material can be generated without a teacher. Make a separate ledger for upstream costs that cannot be observed. An unknown charge is a reason to report a conditional result.
+
+For the neural ablation, cross \(G=4,8,16\) with \(R=1,2,4\), adding \(R=G\) when distinct. Include a control that keeps the inner filter reset interval at two while varying lookup frequency and copy age separately. Apply the same prefix and label shifts and require every source span to be complete when retrieved. Cross the group correction with the digit variant in Proposition~\ref{prop:digits}, including the zero fourth vector. Verify the logits of every prefix on short streams against incremental evaluation, including frame edges, partial frames, repeated matches and reset behavior. Compare gradients of the exact latent sum against explicit path enumeration on short sequences. During training record posterior concentration, loss by offset, counterfactual loss after removing each mode, fraction of reference tokens covered by copies and the hindsight floor on the same scored positions. Track the number of selected but functionally irrelevant modes. Compare a model conditioned on the previous global state alone with one given its usual broadcast and a model that keeps the broadcast but removes the correction vectors. If the cheap distribution alone wins at equal cost, use it. If the hindsight floor exceeds the loss target on frozen predictions, change those predictions before spending any further budget on routing. Joint training that alters the local law requires a fresh calculation.
+
+At scale, include the standard dense and a separately optimized sparse reference as well as a smaller model trained for longer at the candidate's actual total cost. Report the first observed and first statistically supported passes. For example, fix twenty protected accuracy contrasts covering general knowledge, reasoning, code, multilingual tasks, multi-step instructions, exact retrieval and long-document state updates. Fix prompt templates, context lengths, decoding temperatures, stop rules and budgets. Include MMLU-Redux, ARC-Challenge, GSM8K, MATH, HumanEval+, MBPP+, MGSM and XCOPA alongside new tests where answer placement, object names, required output length and the order of conflicting evidence can be varied. A common task label does not guarantee common scoring. On code, run the same tests and timeouts. On retrieval, ensure that test answers, generated near-duplicates and solution repositories were excluded at both index construction and training.
+
+Pair every checkpoint, including those of the reference family, against the same frozen target model on fresh prompts. A simple exact check applies when there are no observed regressions. For a paired item let \(p_-\) be the probability that the frozen model succeeds and the checkpoint fails. The accuracy deficit as a fraction is at most \(p_-\). If none of \(n\) independent identically distributed pairs shows this event, a one-sided upper confidence limit at error level \(\alpha/J\) is \(1-(\alpha/J)^{1/n}\), since the zero count has probability \((1-p_-)^n\). With \(J=20\), \(\alpha=0.05\), a one-point limit needs \(n\ge\lceil\log(0.05/20)/\log(0.99)\rceil=597\) per contrast in this special case. Even at \(p_-=0.005\), the probability of observing zero regressions in 597 trials is only \(0.995^{597}\simeq0.050\). For nonzero counts invert the binomial tail or use a paired bound that also credits improvements. For equally weighted independent, identically distributed prompt families, keep each original and its variants in one cluster. If a cluster carries multiple binary scores the zero-event bound can use the event of any regression in the cluster, at the price of conservatism. A finite benchmark score is descriptive without a sampling model. Uncertainty over training seeds is a separate issue.
+
+For a checkpoint grid, use simultaneous upper and lower bounds over tasks, checkpoints and all compared configurations, allocating the error budget across both tails. For instance, for \(M\) fixed comparisons and \(n\) independent paired differences in \([-1,1]\) per comparison, the sample mean plus or minus \(\sqrt{2\log(2M/\alpha)/n}\) gives simultaneous coverage of at least \(1-\alpha\) by Hoeffding's inequality and a union bound. To see the constants, write \(K(t)=\log\E\exp(t(X-\E X))\) for one difference. Then \(K(0)=K'(0)=0\) and \(K''(t)\) is a variance under probabilities reweighted by \(\exp(tX)\). It is at most one since \(X^2\le1\). Hence \(K(t)\le t^2/2\). Multiplying moment bounds and applying Markov's inequality at \(t=\pm\epsilon\) bounds the two tails of a mean by \(2\exp(-n\epsilon^2/2)\) in total. Sum over the \(M\) comparisons. The earlier 597-item example does not cover this search. Loss on a fixed byte holdout is deterministic for fixed checkpoints. With fixed cumulative costs, a conservative upper bound on the candidate-to-reference ratio uses the earliest certified candidate pass and earliest still possible reference pass, requiring a confirmed reference pass somewhere on the grid. For example, the lower bound on checkpoint accuracy minus frozen accuracy must be at least \(-0.01\) in fractional units to certify the contrast. An upper bound below \(-0.01\) rules out that checkpoint. A late reference checkpoint selected for convenience can overstate the saving. Include all prefill and generation on the same device family, with separate fixed-latency and high-throughput tests. A tenfold FLOP result, a tenfold wall-clock result and a tenfold energy result each require their own pass.
+
+With frozen counts on source code, frequent lookup beats every selector over stale copies. Pooling frozen and adaptive predictions removes that separation and leaves a modest gain on code and a loss on documentation. The decisive neural test is an unexpected global decision just after a frame begins. Compare with a trained local decoder, publish loss by offset and charge for any repair. Only a joint quality pass within one tenth of the best control's cost would establish the proposed gain.
+
+\clearpage
+\begin{thebibliography}{99}
+\small\raggedright
+
+\bibitem{nano} K.~Jordan et al., \href{https://github.com/KellerJordan/modded-nanogpt}{\emph{Modded NanoGPT}}, GitHub, Track 1 records 1, 91 and 92 and competition rules.
+
+\bibitem{slow} Q Labs, \href{https://qlabs.sh/10x}{\emph{NanoGPT Slowrun: 10x Data Efficiency with Infinite Compute}}, engineering report (2026).
+
+\bibitem{cart1} Cartesia Research, \href{https://www.cartesia.ai/blog/from-tokens-to-bytes-part-1}{\emph{From Tokens to Bytes I: Scaling Hierarchical Networks}}, engineering report (2026).
+
+\bibitem{hrm} G.~Wang et al., \emph{HRM-Text: Efficient Pretraining Beyond Scaling}, \arx{2605.20613} (2026). \git{sapientinc/HRM-Text} \hf{sapientinc/HRM-Text-1B}{model} \link{https://github.com/sapientinc/data_io}{data pipeline}
+
+\bibitem{fang} A.~Fang, T.~Voice, R.~Pang, L.~Schmidt, and T.~Gunter, \href{https://proceedings.iclr.cc/paper_files/paper/2026/file/306264db5698839230be3642aafc849c-Paper-Conference.pdf}{\emph{Reusing Pre-Training Data at Test Time is a Compute Multiplier}}, ICLR (2026).
+
+\bibitem{bit} S.~Ma et al., \emph{BitNet b1.58 2B4T Technical Report}, \arx{2504.12285} (2025). \git{microsoft/BitNet} \hf{microsoft/bitnet-b1.58-2B-4T}{model}
+
+\bibitem{meta} Meta Superintelligence Labs, \href{https://ai.meta.com/blog/introducing-muse-spark-msl/}{\emph{Introducing Muse Spark: Scaling Towards Personal Superintelligence}}, pre-training section (2026).
+
+\bibitem{magic} Magic Team, \href{https://magic.dev/blog/pretraining}{\emph{\(>10\times\) More Efficient Pretraining}}, technical report (2026).
+
+\bibitem{dial} L.~Dial, \href{https://openathena.ai/blog/pretraining-speedup/}{\emph{Improving Our LLM Pre-Training Efficiency}}, Open Athena (2026).
+
+\bibitem{marin} Marin Community, \href{https://github.com/marin-community/marin/issues/6074}{\emph{Combined MoE scaling experiment}}, GitHub issue 6074, per-cell Paloma macro losses. \link{https://github.com/marin-community/marin/issues/4697}{large run}
+
+\bibitem{block} N.~Ho et al., \emph{Block Transformer: Global-to-Local Language Modeling for Fast Inference}, \arx{2406.02657} (2024). \git{itsnamgyu/block-transformer}
+
+\bibitem{hnet} S.~Hwang, B.~Wang, and A.~Gu, \emph{Dynamic Chunking for End-to-End Hierarchical Sequence Modeling}, \arx{2507.07955} (2025). \git{goombalab/hnet}
+
+\bibitem{blt} A.~Pagnoni et al., \emph{Byte Latent Transformer: Patches Scale Better Than Tokens}, \arx{2412.09871} (2024). \git{facebookresearch/blt}
+
+\bibitem{fastblt} J.~Kallini et al., \emph{Fast Byte Latent Transformer}, \arx{2605.08044} (2026).
+
+\bibitem{ptr} W.~Ling et al., \emph{Latent Predictor Networks for Code Generation}, \arx{1603.06744} (2016).
+
+\bibitem{tensor} A.~Basharin, A.~Chertkov, and I.~Oseledets, \emph{Faster Language Models with Better Multi-Token Prediction Using Tensor Decomposition}, \arx{2410.17765} (2024).
+
+\bibitem{circuit} A.~Grivas et al., \emph{Fast and Expressive Multi-Byte Prediction with Probabilistic Circuits}, \arx{2511.11346} (2025).
+
+\bibitem{share} M.~Herbster and M.~K.~Warmuth, \href{https://doi.org/10.1023/A:1007424614876}{\emph{Tracking the Best Expert}}, Machine Learning \textbf{32} (1998), 151--178.
+
+\bibitem{byte} J.~Hayase et al., \emph{Sampling from Your Language Model One Byte at a Time}, \arx{2506.14123} (2025).
+
+\bibitem{supra} A.-V.~T\u anase and E.~Pelican, \href{https://aclanthology.org/2026.tacl-1.80/}{\emph{SupraTok: Cross-Boundary Tokenization for Enhanced Language Model Performance}}, Trans. Assoc. Comput. Linguist. \textbf{14} (2026), 1787--1802.
+
+\bibitem{boundless} C.~W.~Schmidt, C.~Tanner, and Y.~Pinter, \emph{Faster Superword Tokenization}, \arx{2604.05192} (2026). \link{https://github.com/kensho-technologies/fastboundlessbpe}{author link}
+
+\bibitem{cart2} Cartesia Research, \href{https://www.cartesia.ai/blog/from-tokens-to-bytes-part-2}{\emph{From Tokens to Bytes II: Learning from Raw Data}}, engineering report (2026).
+
+\bibitem{tok} T.~Limisiewicz et al., \emph{Compute Optimal Tokenization}, \arx{2605.01188} (2026). \git{facebookresearch/compute-optimal-tokenization}
+
+\bibitem{equity} K.~S.~J.~W.~Lee, M.~R.~Qorib, A.~I.~Soegeng, and H.~T.~Ng, \href{https://aclanthology.org/2026.emnlp-main.1783/}{\emph{Equity with Efficiency: An Empirical Study of Tokenizers for Multilingual Large Language Models}}, EMNLP (2026), 40622--40636. \link{https://github.com/Cikguseven/equity-with-efficiency}{author link}
+
+\bibitem{concept} Z.~Huang et al., \emph{ConceptMoE: Adaptive Token-to-Concept Compression for Implicit Compute Allocation}, \arx{2601.21420} (2026).
+
+\bibitem{proxy} L.~Zheng et al., \emph{Proxy Compression for Language Modeling}, \arx{2602.04289} (2026). \git{LZhengisme/proxy-compression}
+
+\bibitem{bolmo} B.~Minixhofer et al., \emph{Bolmo: Byteifying the Next Generation of Language Models}, \arx{2512.15586} (2025). \git{allenai/bolmo-core} \hf{allenai/Bolmo-7B-Stage1}{stage 1} \hf{allenai/Bolmo-7B}{model} \link{https://allenai.org/blog/bolmo}{conversion}
+
+\bibitem{ocr} H.~Wei, Y.~Sun, and Y.~Li, \emph{DeepSeek-OCR: Contexts Optical Compression}, \arx{2510.18234} (2025). \git{deepseek-ai/DeepSeek-OCR}
+
+\bibitem{lens} R.~Xie et al., \emph{LensVLM: Selective Context Expansion for Compressed Visual Representation of Text}, \arx{2605.07019} (2026). \git{apple-aiml-research/ml-lensvlm} \hf{apple/LensVLM-9B}{model}
+
+\bibitem{optic} Z.~Ge, \emph{When Does Optical Context Compression Pay Off? A Decode-Aware Cost Analysis of Reasoning VLMs}, \arx{2611.30130} (2026).
+
+\bibitem{probes} tokenbender, \href{https://github.com/tokenbender/hrm-text-sense-probes-public}{\emph{HRM-Text sense probes}}, GitHub, qualitative prompts, outputs and harness notes.
+
+\bibitem{pre} K.~Shum et al., \emph{Predictive Data Selection: The Data That Predicts Is the Data That Teaches}, \arx{2503.00808} (2025). \git{hkust-nlp/PreSelect}
+
+\bibitem{doremi} S.~M.~Xie et al., \emph{DoReMi: Optimizing Data Mixtures Speeds Up Language Model Pretraining}, \arx{2305.10429} (2023). \git{sangmichaelxie/doremi}
+
+\bibitem{dedup} K.~Tirumala et al., \emph{D4: Improving LLM Pretraining via Document De-Duplication and Diversification}, \arx{2308.12284} (2023).
+
+\bibitem{filter} M.~J.~Ryan et al., \emph{Generative Curation Yields Bigger and Better Data for Pretraining LLMs}, \arx{2612.02061} (2026). \git{marin-community/atlantic-cc} \hf{datasets/commoncrawl/atlantic-cc-v1.0}{dataset}
+
+\bibitem{phrase} J.~Niklaus et al., \emph{How Can We Synthesize High-Quality Pretraining Data? A Systematic Study of Prompt Design, Generator Model, and Source Data}, \arx{2604.13977} (2026). \git{huggingface/finephrase} \hf{datasets/HuggingFaceFW/finephrase}{dataset}
+
+\bibitem{megadoc} K.~Kim et al., \emph{Data-efficient pre-training by scaling synthetic megadocs}, \arx{2603.18534} (2026).
+
+\bibitem{distill} D.~Busbridge et al., \emph{Distillation Scaling Laws}, \arx{2502.08606} (2025).
+
+\bibitem{tree} J.~Wang et al., \emph{Tree Training: Accelerating Agentic LLMs Training via Shared Prefix Reuse}, \arx{2511.00413v5} (2025, revised 2026).
+
+\bibitem{trees} Scaled Cognition, \href{https://www.scaledcognition.com/blog/prompt-trees}{\emph{Prompt Trees: Training-Time Prefix Caching}}, engineering report. \link{https://github.com/li-plus/flash-preference}{related implementation}
+
+\bibitem{infini} J.~Liu et al., \emph{Infini-gram: Scaling Unbounded n-gram Language Models to a Trillion Tokens}, \arx{2401.17377} (2024). \git{liujch1998/infini-gram}
+
+\bibitem{mini} H.~Xu et al., \emph{Infini-gram mini: Exact n-gram Search at the Internet Scale with FM-Index}, \arx{2506.12229} (2025). \git{xuhaoxh/infini-gram-mini}
+
+\bibitem{count} I.~Magnusson, N.~A.~Smith, and P.~W.~Koh, \emph{The COUNT: Counting N-grams Unlocks Scaling on Host Memory and Training-Free Adaptation}, \arx{2610.20456} (2026). \git{IanMagnusson/COUNT} \hf{datasets/IanMagnusson/count-ngram-tables}{dataset} \hf{IanMagnusson/count-checkpoints-count}{model}
+
+\bibitem{mem} K.~Singh et al., \emph{To Memorize or to Retrieve: Scaling the Interaction Between Pretraining and Retrieval}, \arx{2604.00715} (2026). \git{DegenAI-Labs/RAG-Scaling-Laws}
+
+\bibitem{retro} S.~Borgeaud et al., \emph{Improving language models by retrieving from trillions of tokens}, \arx{2112.04426} (2021).
+
+\bibitem{ttt} A.~Tandon et al., \emph{End-to-End Test-Time Training for Long Context}, \arx{2512.23675} (2025). \git{test-time-training/e2e}
+
+\bibitem{starve} H.~Jin et al., \emph{Starved by Attention: Mitigating Silent Expert Death in Sparse MoEs via Transient Language-Modeling Auxiliary Loss}, \arx{2612.17604} (2026).
+
+\bibitem{spar} T.~Nakamura et al., \emph{Optimal Sparsity of Mixture-of-Experts Language Models for Reasoning Tasks}, \arx{2508.18672} (2025). \git{rioyokotalab/optimal-sparsity} \hf{collections/llm-jp/optimal-sparsity-math}{collection}
+
+\bibitem{smelt} S.~Wang et al., \emph{SMELT: Scaling Laws for Compute-Matched MoE Looped Transformers}, \arx{2609.01343v3} (2026).
+
+\bibitem{mor} S.~Bae et al., \emph{Mixture-of-Recursions: Learning Dynamic Recursive Depths for Adaptive Token-Level Computation}, \arx{2507.10524v3} (2025).
+
+\bibitem{facet} X.~Liu et al., \emph{FacetMoE: Rethinking MoE Training for Fine-Grained Experts}, \arx{2612.12992} (2026).
+
+\bibitem{pal} L.~Gao et al., \emph{PAL: Program-aided Language Models}, \arx{2211.10435} (2022). \git{reasoning-machines/pal}
+
+\bibitem{trm} E.~Baek, H.~Babiker, M.-Y.~Kim, and R.~Goebel, \href{https://aclanthology.org/2026.findings-acl.1350/}{\emph{TRM-Planner: Offline Target Planning and Distillation for Tiny Recursive Models}}, Findings of ACL (2026).
+
+\bibitem{draft} S.~Xu et al., \emph{Chain of Draft: Thinking Faster by Writing Less}, \arx{2502.18600} (2025). \git{sileix/chain-of-draft}
+
+\bibitem{multi} F.~Gloeckle et al., \emph{Better \& Faster Large Language Models via Multi-token Prediction}, \arx{2404.19737} (2024). \hf{facebook/multi-token-prediction}{model}
+
+\bibitem{diff} Y.-Y.~Qian et al., \emph{d3LLM: Ultra-Fast Diffusion LLM using Pseudo-Trajectory Distillation}, \arx{2601.07568} (2026). \git{hao-ai-lab/d3LLM}
+
+\bibitem{wedlm} A.~Liu et al., \emph{WeDLM: Reconciling Diffusion Language Models with Standard Causal Attention for Fast Inference}, \arx{2512.22737v1} (2025). \git{tencent/WeDLM} \hf{collections/tencent/wedlm}{collection}
+
+\bibitem{gate} L.~Patel et al., \emph{TokenGate: Adapting LLMs for Fast and Memory-Efficient Prefill with Learned Token Pruning}, \arx{2610.26754} (2026). \git{token-gate-llms/TokenGate}
+
+\bibitem{tml} J.~Cook and Thinking Machines Lab, \href{https://thinkingmachines.ai/blog/end-to-end-4-bit-training/}{\emph{End-to-End 4-Bit Training}}, engineering report (2026).
+
+\bibitem{fp4} W.~Zhang et al., \emph{Practical FP4 Training for Large-Scale MoE Models on Hopper GPUs}, \arx{2603.02731} (2026).
+
+\bibitem{rapl} keison, \href{https://zenn.dev/keison8864/articles/bitnet-energy-article?locale=en}{\emph{Measuring the Energy Efficiency of BitNet b1.58 on x86 CPUs using RAPL}}, Zenn (2026), Result 1. \git{keiichiro-sonoda/bitnet-exp}
+
+\bibitem{sparse} M.~Madhyastha et al., \emph{To 2:4 Sparsity and Beyond: Neuron-level Activation Function to Accelerate LLM Pre-Training}, \arx{2602.06183} (2026).
+
+\bibitem{mmf} R.-J.~Zhu et al., \href{https://www.nature.com/articles/s43588-026-01089-4}{\emph{Scalable MatMul-free language modeling on neuromorphic hardware}}, Nature Computational Science (2026). \git{ridgerchu/matmulfreellm}
+
+\bibitem{loihi} S.~Abreu et al., \emph{Neuromorphic Principles for Efficient Large Language Models on Intel Loihi 2}, \arx{2503.18002} (2025).
+
+\bibitem{light} M.~G.~Anderson et al., \emph{Optical Transformers}, \arx{2302.10360} (2023).
+
+\bibitem{muon} J.~Liu et al., \emph{Muon is Scalable for LLM Training}, \arx{2502.16982} (2025). \git{MoonshotAI/Moonlight}
+
+\bibitem{opt} K.~Wen et al., \emph{Fantastic Pretraining Optimizers and Where to Find Them}, \arx{2509.02046} (2025). \link{https://github.com/marin-community/marin/issues/1290}{experiment log}
+
+\end{thebibliography}
+\end{document}

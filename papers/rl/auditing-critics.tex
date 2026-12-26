@@ -1,0 +1,231 @@
+\documentclass[11pt]{amsart}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{amssymb,booktabs,microtype,pgfplots}
+\pgfplotsset{compat=1.16}
+\usepackage[hidelinks]{hyperref}
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\F}{\mathcal{F}}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\Var}{Var}
+\DeclareMathOperator{\Cov}{Cov}
+\newcommand{\norm}[1]{\lVert #1\rVert}
+\newcommand{\ip}[2]{\langle #1,#2\rangle}
+\newcommand{\Vh}{\widehat V}
+\newcommand{\gJ}{\nabla J}
+
+\title{Auditing Critics in Policy Gradients}
+\author{ulam.ai}
+\date{20 December 2026}
+\subjclass[2020]{Primary 68T05; Secondary 62J07, 90C40}
+\keywords{policy gradient, critic, group-relative policy optimization, shrinkage, credit assignment}
+
+\begin{document}
+\begin{abstract}
+Group-relative policy optimization (GRPO) gives every step of an episode the same credit, while a learned critic can credit steps separately but may bias the gradient. We show that an exact critic divides the total second moment of the credits by the episode length $T$, and that the bias of an inexact one comes only from bootstrapping on its own later predictions. Choosing between the two by gradient error is unsafe: a Stein-type theorem shows that mixing in any critic, even a useless one, can lower the error simply by shrinking the gradient. We instead compare signal along the true gradient with total noise, estimate both from ordinary training batches, and score a critic only on rewards drawn after it was fitted. In a simulated multi-step task with exact gradients, the resulting gate needed $2.39$, $1.93$ and $1.00$ times fewer episodes than tuned GRPO at $T=8$, $24$ and $64$ when the critic saw a correct answer key, and at worst about $15\%$ more when the critic was uninformed, misinformed or hostile. No language model was trained, so the method remains to be tested at that scale.
+\end{abstract}
+\maketitle
+
+\section{Introduction}
+Reinforcement learning of language models on checkable tasks usually ends each episode with one reward. GRPO \cite{shao} samples a group of episodes per prompt and credits every step of an episode with its reward minus the group average. This needs no value model but cannot tell good steps from bad ones. A critic can, and recent work reports large gains: Proximal Actor-Critic reports up to $3.7$ times better sample efficiency than GRPO on multi-turn search \cite{shan}, and critics shown privileged information, such as a reference answer \cite{venkatraman} or other graded attempts \cite{liang}, improve on ordinary critics. Other evidence is less favourable. At matched tokens, Singh et al.\ \cite{singh} found learned critics equivalent to GRPO within two accuracy points on mathematics problems, with critic fitting adding about $23$--$24\%$ to training time. Wei et al.\ \cite{wei} found that critics lead at small batch sizes and that GRPO often overtakes heavily bootstrapped critics at large ones. The practical question is therefore when a given critic should be trusted.
+
+We answer it with a gate that measures, during training, whether a critic improves the gradient. Section~\ref{sec:credit} quantifies what a critic can gain and where its bias comes from. Section~\ref{sec:gate} shows that gradient error is the wrong test, derives a scale-free replacement, and shows how to estimate it without reusing the noise the critic was trained on. Section~\ref{sec:exp} reports experiments with equal tuning budgets and fresh test seeds, including the settings in which the gate does not help.
+
+In related work, combining an unbiased estimator with a possibly biased one by shrinkage goes back to Green and Strawderman \cite{green}. Feng et al.\ \cite{feng} proposed James--Stein combinations of low-bias and high-bias policy gradients, and Gu et al.\ \cite{gu} interpolated likelihood-ratio and critic gradients with a fixed weight. TETHER \cite{venkatraman} blends group and critic \emph{baselines} according to how well the critic predicts returns; it changes the baseline and not the bootstrapping, so for a weight fixed in advance Proposition~\ref{prop:bias} gives no added bias, but Theorem~\ref{thm:horizon} limits the possible gain. Wei et al.\ \cite{wei} analyse bias and noise through gradient cosines and give a crossover batch size, but propose no adaptive rule. FOCUS \cite{jiang} spends extra rollouts where the critic is uncertain. That privileged critics must condition on the history as well as the hidden state to remain unbiased is due to Baisero and Amato \cite{baisero}. Our contributions are the exact horizon identity, a dominance theorem for correlated estimators used as a \emph{negative} result, the scale-free criterion with its causal estimator, and the controlled comparison.
+
+\section{What a critic can gain, and what it costs}\label{sec:credit}
+An instance $x$ contains the prompt and all persistent hidden state of the environment. An episode starts from $h_0$, a function of $x$. At step $t=0,\dots,T-1$ the policy draws $a_t\sim\pi_\theta(\cdot\mid h_t)$ and the environment appends an observation, giving $h_{t+1}$ with a law depending on $(x,h_t,a_t)$. A reward $R\in[0,1]$ with law depending on $(x,h_T)$ ends the episode. Action sets are finite, $\pi_\theta$ is differentiable, and the scores $g_t=\nabla_\theta\log\pi_\theta(a_t\mid h_t)$ are bounded, so $J(\theta)=\E R$ satisfies $\gJ=\E\sum_t g_tR$ \cite{williams,sutton}. Let $V_t=\E[R\mid x,h_t]$ for $t<T$, put $V_T=R$, and let $d_t=V_{t+1}-V_t$.
+
+A \emph{credit} is a process $c_t$ used in the estimator $\sum_tg_tc_t$. In a group of $G$ episodes that are independent given a shared $x$, the group credit of an episode is $u_t=R-m$, where $m$ is the mean reward of the other $G-1$ episodes. Using the full group mean instead only multiplies $u_t$ by $(G-1)/G$. We do not divide by the group standard deviation, since a random factor of that kind biases the gradient. A critic $\Vh(h,z)$ may also see side information $z$, such as a reference answer, that depends on $x$ and on randomness independent of the scored episode given $x$. It is fixed before the batch is drawn. With $\Vh_t=\Vh(h_t,z)$ for $t<T$ and $\Vh_T=R$, its credit is the generalized advantage \cite{schulman} $v^\lambda_t=\sum_{l=0}^{T-1-t}\lambda^l(\Vh_{t+l+1}-\Vh_{t+l})$, where $\lambda\in[0,1]$ and $0^0=1$.
+
+\begin{proposition}[Source of bias]\label{prop:bias}
+Let $e_t=\Vh_t-V_t$, so $e_T=0$. Then $\E\sum_tg_tu_t=\gJ$ and
+\[
+\E\sum_{t}g_tv_t^\lambda-\gJ=(1-\lambda)\sum_{t=0}^{T-1}\sum_{l=1}^{T-1-t}\lambda^{l-1}\,\E[g_te_{t+l}].
+\]
+In particular the critic credit is unbiased when $\lambda=1$, for every critic, and when $\Vh=V$, for every $\lambda$. If $\norm{g_t}\le\Gamma$ and $|e_t|\le\varepsilon$, the bias has norm at most $\Gamma\varepsilon\sum_t(1-\lambda^{T-1-t})$.
+\end{proposition}
+\begin{proof}
+Given $(x,z,h_t)$ and the sibling episodes, $a_t$ has law $\pi_\theta(\cdot\mid h_t)$, so $\E[g_tb]=0$ for every bounded $b$ that is a function of these variables. This covers $m$ and $e_t$, and gives the first claim. Let $A_t^\lambda$ be the credit of the exact critic. Since $\E[d_{t+l}\mid x,h_t,a_t]=0$ for $l\ge1$ and $\E[d_t\mid x,h_t,a_t]=\E[R\mid x,h_t,a_t]-V_t$, we get $\E\sum_tg_tA^\lambda_t=\gJ$. Summation by parts gives $v_t^\lambda-A_t^\lambda=\sum_{l=0}^{T-1-t}\lambda^l(e_{t+l+1}-e_{t+l})=-e_t+(1-\lambda)\sum_{l=1}^{T-1-t}\lambda^{l-1}e_{t+l}$, because $e_T=0$. The term $-e_t$ contributes nothing, which proves the formula; the bound follows from $(1-\lambda)\sum_{l=1}^{n}\lambda^{l-1}=1-\lambda^{n}$.
+\end{proof}
+
+The condition on $z$ matters. If the critic may see the outcome of the episode it scores, then $\Vh=R$ is allowed and every credit vanishes. The reference answer and other attempts at the same prompt are admissible.
+
+\begin{theorem}[Horizon identity]\label{thm:horizon}
+Let $\sigma^2=\E\Var(R\mid x)$. Then $\sum_t\E d_t^2=\sigma^2$, and for the exact critic
+\[
+\sum_{t=0}^{T-1}\E(A_t^\lambda)^2=\sum_{s=0}^{T-1}\E d_s^2\sum_{l=0}^{s}\lambda^{2l},\qquad\text{whereas}\qquad \sum_{t=0}^{T-1}\E u_t^2=\frac{G}{G-1}\,T\sigma^2 .
+\]
+Hence the total second moment of the credits falls by the factor $TG/(G-1)$ at $\lambda=0$. At $\lambda=1$, when the $\E d_s^2$ are all equal, it falls only by $\frac{2T}{T+1}\cdot\frac{G}{G-1}$, less than $2G/(G-1)$ for every horizon.
+\end{theorem}
+\begin{proof}
+Given $x$, $(V_t)_{t\le T}$ is a martingale for the history filtration, with $V_0$ a function of $x$ and $V_T=R$. Its increments $d_t$ are orthogonal, so $\sum_t\E d_t^2=\E(R-V_0)^2=\sigma^2$, and $\E(A^\lambda_t)^2=\sum_{l=0}^{T-1-t}\lambda^{2l}\E d_{t+l}^2$. Summing over $t$ with $s=t+l$ gives the first identity. Since $R$ and $m$ are independent with the same mean given $x$, $\E u_t^2=\sigma^2(1+\frac1{G-1})$. The last claim uses $\sum_s(s+1)\sigma^2/T=(T+1)\sigma^2/2$.
+\end{proof}
+
+Together these results state the trade-off exactly. Credits that stay unbiased for every critic ($\lambda=1$) gain at most a bounded factor, under equal increments, however long the episode. The gain of order $T$ requires bootstrapping, which is where the bias enters. The identity concerns credits; the gain in gradient error also depends on the scores and is measured in Section~\ref{sec:exp}.
+
+\section{When to trust a critic}\label{sec:gate}
+Gradient error is the obvious test of a critic, and it fails. Fix the policy and critic. Let $X$ be a batch gradient with group credits and $X+D$ the gradient of the same batch with critic credits, so $\E X=\gJ=:g$ and $b:=\E D$ is the bias. A natural gate uses $X+\alpha D$ and picks $\alpha$ to minimize the estimated error. For batches of many groups the pair is close to Gaussian, and in that case the following holds.
+
+\begin{theorem}\label{thm:stein}
+Let $(X,D)$ be jointly Gaussian in $\R^p\times\R^p$ with $\E X=g$ and $\E D=b$. Put $N=-\Cov(X,D)$ and let $\mu$ be the positive part of the largest eigenvalue of $\frac12(N+N^\top)$. Let $a$ be constant, or random and independent of $(X,D)$, with $0\le a\le 2\tr N-4\mu$. Then $\alpha=\min(1,a/\norm D^2)$ satisfies $\E\norm{X+\alpha D-g}^2\le\E\norm{X-g}^2$ for all $g$ and $b$.
+\end{theorem}
+\begin{proof}
+Condition on $a$ and assume $a>0$. Let $\Sigma=\Cov D$ and $\varphi(D)=\alpha D$, which is the identity on $\norm D^2\le a$ and $aD/\norm D^2$ outside; it is bounded and Lipschitz. Write $X-g=-N\Sigma^{+}(D-b)+\xi$, where $\Sigma^+$ is the pseudo-inverse and $\xi$ is centred and independent of $D$. Stein's identity $\E\ip{\Sigma^{+}(D-b)}{\psi(D)}=\E\operatorname{div}\psi(D)$ \cite{stein} holds for Lipschitz $\psi$ with values in the range of $\Sigma$, and the range of $N^\top=-\Cov(D,X)$ lies there. With $\psi=N^\top\varphi$ it gives
+\[
+\E\norm{X+\varphi-g}^2-\E\norm{X-g}^2=\E\bigl[\norm{\varphi}^2-2\operatorname{div}(N^\top\varphi)\bigr].
+\]
+Where $\norm D^2<a$ the bracket is $\norm D^2-2\tr N\le a-2\tr N\le0$. Where $\norm D^2>a$, $\operatorname{div}(N^\top\varphi)=\frac{a}{\norm D^2}\bigl(\tr N-2\frac{D^\top ND}{\norm D^2}\bigr)$, so the bracket equals $\frac a{\norm D^2}\bigl(a-2\tr N+4\frac{D^\top ND}{\norm D^2}\bigr)\le\frac a{\norm D^2}(a-2\tr N+4\mu)\le0$.
+\end{proof}
+
+The choice $a=\tr N$ is allowed whenever $\tr N\ge4\mu$, that is, when the noise removed has effective rank at least four. The weight $\tr N/\norm D^2$ can be estimated from one batch, so this looks like a safe automatic gate. It is the opposite of a test of the critic, because the conclusion holds for \emph{every} bias $b$. Take the empty credit $v\equiv0$: then $D=-X$, $N=\Cov X$, and $X+\alpha D=(1-\alpha)X$ has smaller error than $X$ but exactly the same direction. The improvement is a smaller step size. Table~\ref{tab:grad} shows the effect in practice: a critic trained on a random answer key lowers the error more than one trained on the correct key.
+
+We therefore look for a criterion that ignores scale. Suppose $J$ has $M$-Lipschitz gradient, and let $\hat g$ be any random direction with $s=\ip{\gJ}{\E\hat g}$ and $e=\E\norm{\hat g}^2$.
+
+\begin{proposition}\label{prop:eff}
+For $\eta\ge0$, $\E J(\theta+\eta\hat g)\ge J(\theta)+\eta s-\frac M2\eta^2e$. If $s>0$, the best guaranteed gain is $s^2/(2Me)=\rho\,\norm{\gJ}^2/(2M)$, attained at $\eta=s/(Me)$, where $\rho=s^2/(e\norm{\gJ}^2)\in[0,1]$. The \emph{efficiency} $\rho$ does not change when $\hat g$ is multiplied by a positive constant.
+\end{proposition}
+\begin{proof}
+The first claim is the quadratic lower bound for functions with Lipschitz gradient, averaged over $\hat g$. The rest is maximization in $\eta$, with $\rho\le1$ by the Cauchy--Schwarz inequality.
+\end{proof}
+
+Noise averages out over batches and bias does not, so efficiency must be judged over the number $L$ of batches during which the policy changes little. Averaging $L$ independent batches replaces $e$ by $\norm{\E\hat g}^2+\nu/L$, where $\nu$ is the trace of the covariance of one batch. Write $\E(X+D)=a_*\gJ+\omega$ with $\omega\perp\gJ$, and let $\nu_0,\nu_1$ be the one-batch traces for $X$ and $X+D$.
+
+\begin{corollary}[Crossover]\label{cor:cross}
+If $a_*>0$, critic credits are more efficient than group credits over $L$ batches exactly when $\norm\omega^2<(a_*^2\nu_0-\nu_1)/L$. If $a_*\le0$ they never are.
+\end{corollary}
+\begin{proof}
+By Proposition~\ref{prop:eff} with $\E X=\gJ$, the claim for $a_*>0$ is $a_*^2(\norm{\gJ}^2+\nu_0/L)>a_*^2\norm{\gJ}^2+\norm\omega^2+\nu_1/L$. If $a_*\le0$, the critic direction has no guaranteed gain.
+\end{proof}
+
+When $\omega\ne0$ and $a_*^2\nu_0>\nu_1$, a biased critic therefore helps up to $L_*=(a_*^2\nu_0-\nu_1)/\norm\omega^2$ batches and hurts beyond that. Only the part of the bias orthogonal to $\gJ$ sets this limit. The part along $\gJ$ rescales the step and can be corrected.
+
+To estimate efficiency, let batch $s$ have $B$ groups. The gradient of group $j$ is the average of $\sum_tg_tc_t$ over its $G$ episodes; write $X_{s,j}$ for its value with group credits, $D_{s,j}$ for the change when critic credits at a given $\lambda$ are used instead, and $X_s,D_s$ for the means over $j$. Let $\F_s$ be generated by batches $1,\dots,s$ and the fitting of critics on them. The policy and critic used in batch $s$ are $\F_{s-1}$-measurable, and the groups are independent and identically distributed given $\F_{s-1}$. For a discount $\beta\in[0,1)$ let $w_s=\sum_{r\le s}\beta^{s-r}$, $\bar D_s=\frac1{w_s}\sum_{r\le s}\beta^{s-r}D_r$, and define $\bar X_s$ in the same way. With the sample covariance trace $C_s=\frac1{B(B-1)}\sum_j\ip{D_{s,j}-D_s}{X_{s,j}-X_s}$, the \emph{causal score} is $q_s=\ip{\bar D_s}{X_s}-C_s/w_s$. Replacing $D$ by $X$ throughout gives a score $q^X_s$ for group credits.
+
+\begin{proposition}[Causal scoring]\label{prop:causal}
+Let $b_s=\E[D_s\mid\F_{s-1}]$ and let $\gJ_s$ be the gradient at the policy of batch $s$. Then $\E[q_s\mid\F_{s-1}]=\ip{\tilde D_s}{\gJ_s}$, where $\tilde D_s$ is $\bar D_s$ with its last term $D_s$ replaced by $b_s$. If $|q_s|\le H$, then for weights $\omega_s\ge0$ and $y>0$, $\sum_s\omega_s(q_s-\ip{\tilde D_s}{\gJ_s})$ exceeds $y$ in absolute value with probability at most $2\exp(-y^2/(8H^2\sum_s\omega_s^2))$.
+\end{proposition}
+\begin{proof}
+For $r<s$, $D_r$ is $\F_{s-1}$-measurable and $\E[X_s\mid\F_{s-1}]=\gJ_s$ by Proposition~\ref{prop:bias}. For $r=s$, $\E[\ip{D_s}{X_s}\mid\F_{s-1}]=\ip{b_s}{\gJ_s}+\tr\Cov(D_s,X_s\mid\F_{s-1})$, and $C_s$ is conditionally unbiased for the last term. The tail bound is the Azuma--Hoeffding inequality for martingale differences bounded by $2H\omega_s$.
+\end{proof}
+
+The order of data matters. It is tempting to use the symmetric product $\ip{\bar D_s}{\bar X_s}$ with only within-batch corrections, but this also pairs $D_s$ with \emph{earlier} gradients $X_r$, $r<s$, on which the critic was trained. If fitting leaves a component $\epsilon X_r$ in $D_s$, that pair contributes $\epsilon\norm{X_r}^2$, whose mean is $\epsilon(\norm{\gJ}^2+\tr\Cov X_r)$, while the true alignment has mean $\epsilon\norm{\gJ}^2$. The excess is the full gradient noise, about $38$ times $\norm{\gJ}^2$ in Table~\ref{tab:grad}. A critic that memorizes noise is thus mistaken for a good one.
+
+The \emph{gate} works as follows. For each $\lambda$ in a finite set $\Lambda\ni1$ the gate stores $\bar D^\lambda$, and it stores $\bar X$ and the $\beta$-weighted averages $\hat q^\lambda,\hat q^X$ of the causal scores. After batch $s$ it selects the mixture $X+\alpha D^\lambda$ for batch $s+1$ by maximizing the estimated efficiency $\ell(\lambda,\alpha)^2/\norm{\bar X+\alpha\bar D^\lambda}^2$ over $\lambda\in\Lambda\setminus\{1\}$ and $\alpha\in\{0,0.05,\dots,1\}$, where $\ell$ is $\hat q^X+\alpha\hat q^\lambda$ minus one standard error and must be at least $\hat q^X/10$. For $\lambda=1$ the bias is known to be zero, so $\ell$ is the value at $\alpha=0$ and $\alpha$ is the variance-minimizing weight $-\sum C/\sum C'$ clipped to $[0,1]$, with $C'$ the covariance trace of $D$ in place of $C$. The update is $\theta\leftarrow\theta+\eta\kappa(X+\alpha D^\lambda)$ with $\kappa=\hat q^X/(\hat q^X+\alpha\hat q^\lambda)$ for $\lambda<1$ and $\kappa=1$ otherwise, which restores the step along $\gJ$. The first batch uses group credits. Until three batches have been seen, and whenever $\hat q^X$ is within one standard error of zero, only $\lambda=1$ is allowed. The critic is refitted after the gate has used the batch.
+
+\begin{proposition}\label{prop:safe}
+(i) In every batch for which the gate has chosen $\lambda=1$, the update direction has conditional mean $\gJ_s$, whatever the critic. (ii) Fix the policy and critics. Suppose that, with probability at least $1-\delta$, bounds $s(c)\ge s_-(c)>0$ and $e(c)\le e_+(c)$ hold simultaneously for a finite set of candidates $c$, together with $s(0)\le s_+$ and $e(0)\ge e_->0$ for group credits. A rule that leaves group credits only for a candidate with $s_-(c)^2/e_+(c)\ge s_+^2/e_-$ has efficiency at least that of group credits with probability at least $1-\delta$.
+\end{proposition}
+\begin{proof}
+(i) The weight $\alpha$ is $\F_{s-1}$-measurable and $\E[D_s^{1}\mid\F_{s-1}]=0$ by Proposition~\ref{prop:bias}. (ii) On the stated event $s(c)^2/e(c)\ge s_-(c)^2/e_+(c)\ge s_+^2/e_-\ge s(0)^2/e(0)$.
+\end{proof}
+
+Part (ii) can be made explicit with Proposition~\ref{prop:causal}, but those constants are too conservative for short runs. The implemented rule uses one standard error instead, so its safety for $\lambda<1$ is an empirical finding and not a theorem. Because gradients are linear in the credits, an audited batch needs at most $|\Lambda|+1$ backward passes in place of one. Only inner products are used, so a large model could audit a random projection of the gradient, or only some batches; we have not tested either.
+
+\section{Experiments}\label{sec:exp}
+A prompt is a sequence of $T$ skills drawn uniformly from $K=600$. At each step a tabular softmax policy picks one of $5$ actions for the current skill, one of which is correct. With $n$ correct steps the reward is $1$ with probability $\sigma(\tau(n-n_0))$, where $\sigma$ is the logistic function, $\tau=1.5\sqrt{8/T}$ and $n_0=\bar p_0T+1.2\sqrt{T\bar p_0(1-\bar p_0)}$. Here $\bar p$ is the mean over skills of the probability of the correct action and $\bar p_0$ its initial value. Initial logits are $N(0,0.25)$, with an $N(1,0.64)$ bonus for the correct action, which gives initial success near $0.2$. Since $n$ is binomial with parameters $(T,\bar p)$, both $J$ and $\gJ$ are computed exactly.
+
+Learned critics are logistic in the counts of remaining skills, the elapsed time, and a summary of past actions. They are fitted to $R$ by cross-entropy with targets averaged with the previous prediction, following \cite{shan}, with $20$ Adam steps at rate $0.03$ on each new batch. The \emph{aware} critic sees the answer key and counts correct past actions. The \emph{noisy} critic sees a key with $20\%$ of its skill--action entries flipped, and the \emph{shuffled} critic sees a random key. The \emph{blind} critic has no key and must learn $3000$ skill--action weights. The \emph{hostile} critic is not trained and confidently rewards one wrong action per skill. The \emph{exact} critic returns $V$. Critics start with no prior knowledge, unlike critics initialized from a language model.
+
+The protocol was fixed before the confirmatory runs. Each update uses $128$ episodes. The outcome is the number of episodes, with extra rollouts charged by environment steps, until exact success reaches $0.9$. The update is $\theta\leftarrow\theta+\eta_0K\hat g$ with $\eta_0\in\{0.025,0.05,\dots,1.6\}$. GRPO was tuned over these $7$ rates and $4$ group sizes ($4$ to $32$), and each ungated critic over $7$ learning rates and $\lambda\in\{0,0.5,0.9,1\}$, so $28$ configurations each. Gated arms were tuned over the $7$ learning rates only, with $G=8$, $\beta=0.99$ and the same $\lambda$ set. Tuning used $8$ seeds and testing $100$ new seeds. Ungated learned critics use group credits for their first four updates, so no separate warm-up is charged. Intervals are $95\%$ bootstrap intervals for ratios of medians. Compute overhead is not simulated: a method breaks even in compute when its ratio equals its cost per episode relative to GRPO.
+
+\begin{table}[t]
+\caption{Gradient estimates at a fixed policy ($T=24$, success $0.52$, $G=8$, $B=16$, $2000$ batches, $\lambda=0$). Error is mean squared error relative to group credits; squared bias is in units of $\norm{\gJ}^2$; $a_*$ is the component along $\gJ$; $L_*$ is the crossover of Corollary~\ref{cor:cross}. The one-batch trace for group credits is $\nu_0\approx38\norm{\gJ}^2$.}\label{tab:grad}
+\begin{tabular}{lrrrr}
+\toprule
+Critic & Relative error & Squared bias & $a_*$ & $L_*$ (batches)\\
+\midrule
+Exact & 0.079 & 0.000 & 1.00 & no limit\\
+Aware & 0.075 & 0.002 & 0.95 & none detected\\
+Noisy & 0.068 & 0.514 & 0.39 & 27\\
+Blind & 0.160 & 1.036 & 0.67 & 13\\
+Shuffled & 0.069 & 0.928 & 0.04 & never better\\
+Hostile & 0.183 & 2.018 & $-0.25$ & never better\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{semilogxaxis}[width=0.72\textwidth,height=4.7cm,xmin=1,xmax=1000,ymin=0,ymax=1.05,domain=1:1000,samples=80,
+xlabel={Batches averaged, $L$},ylabel={Efficiency $\rho$},legend style={at={(1.03,0.5)},anchor=west,draw=none,font=\small},legend cell align=left,axis lines=left]
+\addplot[black,very thick]{1/(1+38.43/x)};\addlegendentry{Group credits}
+\addplot[blue!70!black,thick,dashed]{0.9119/(0.9119+2.89/x)};\addlegendentry{Aware}
+\addplot[teal!80!black,thick,dashdotted]{0.1492/(0.2862+2.09/x)};\addlegendentry{Noisy}
+\addplot[orange!85!black,thick,densely dotted]{0.4484/(1.3754+5.13/x)};\addlegendentry{Blind}
+\addplot[red!75!black,thick,loosely dashed]{0.00144/(0.0040+1.67/x)};\addlegendentry{Shuffled}
+\end{semilogxaxis}
+\end{tikzpicture}
+\caption{Efficiency implied by the measured moments behind Table~\ref{tab:grad}. Biased critics lead at first and are overtaken once enough batches are averaged. All critics use $\lambda=0$.}\label{fig:eff}
+\end{figure}
+
+Table~\ref{tab:grad} confirms that error and usefulness are different things. The noisy and shuffled critics have lower error than the exact one, yet the shuffled critic's mean direction has almost no component along $\gJ$. The exact critic cuts gradient error by a factor of $12.6$. The credit moment falls by $TG/(G-1)\approx27.4$ by Theorem~\ref{thm:horizon}, so part of that gain is lost in passing from credits to gradients. Figure~\ref{fig:eff} shows the crossovers. The blind critic is preferable only below about $13$ batches, while training here takes roughly $30$ updates at $T=24$, which explains why ungated blind critics lose.
+
+\begin{table}[t]
+\caption{Median episodes to $0.9$ success over $100$ test seeds, and in brackets how many times fewer episodes than GRPO (above $1$ is better). ``Fixed'' uses critic credits with tuned $\lambda$; ``error gate'' uses the weight of Theorem~\ref{thm:stein}; ``gate'' is the method of Section~\ref{sec:gate}. A dash means that most test runs missed the target within the budget of $40000$, $15000$ and $8000$ episodes. Missed runs count as infinite in the medians; otherwise only the fixed hostile critic had any ($2$ at $T=24$, $16$ at $T=64$).}\label{tab:train}
+\begin{tabular}{llrrr}
+\toprule
+Critic & Use & $T=8$ & $T=24$ & $T=64$\\
+\midrule
+None & GRPO & 11008 (1.00) & 3712 (1.00) & 1664 (1.00)\\
+Exact & fixed & 1792 (6.14) & 384 (9.67) & 128 (13.00)\\
+\midrule
+Aware & fixed & 4480 (2.46) & 2432 (1.53) & 1920 (0.87)\\
+ & fixed, extra rollouts & 6800 (1.62) & 3672 (1.01) & 2905 (0.57)\\
+ & error gate & 2944 (3.74) & 1408 (2.64) & 2176 (0.76)\\
+ & gate & 4608 (2.39) & 1920 (1.93) & 1664 (1.00)\\
+\midrule
+Noisy & fixed & 11008 (1.00) & 3968 (0.94) & 2048 (0.81)\\
+ & gate & 9984 (1.10) & 3072 (1.21) & 1664 (1.00)\\
+\midrule
+Blind & fixed & 11520 (0.96) & 4608 (0.81) & 2048 (0.81)\\
+ & error gate & 14720 (0.75) & 7424 (0.50) & ---\\
+ & gate & 11136 (0.99) & 3968 (0.94) & 1920 (0.87)\\
+\midrule
+Shuffled & fixed & 11776 (0.93) & 4352 (0.85) & 2048 (0.81)\\
+ & error gate & --- & --- & ---\\
+ & gate & 11136 (0.99) & 4096 (0.91) & 1792 (0.93)\\
+\midrule
+Hostile & fixed & 22656 (0.49) & 11392 (0.33) & 6080 (0.27)\\
+ & gate & 11776 (0.93) & 3968 (0.94) & 1856 (0.90)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:train} gives the main results. With the aware critic the gate's intervals against GRPO are $[2.17,2.51]$, $[1.81,2.00]$ and $[0.92,1.04]$. Tuning $\lambda$ by hand for the same critic gives about the same speed at $T=8$ and is slower at $T=24$ and $T=64$, although it uses four times the tuning budget. With the three misleading critics (blind, shuffled and hostile) the gate stays between $0.87$ and $0.99$, so its worst median cost is about $15\%$ more episodes, whereas a fixed hostile critic needs up to $3.7$ times as many. The error gate behaves as Theorem~\ref{thm:stein} warns. It is the fastest learned method with a good critic at $T=8$ and $T=24$, beating our gate by factors of $1.57$ and $1.36$, but with a shuffled critic it failed at every learning rate tried. Someone certain of their critic should prefer it; the gate pays for not having to be certain. Extra rollouts were also tried as a training signal: at $32$ random steps per update, two continuations from before and two from after the step give a direct estimate of its credit, which is averaged with the critic's. They cost more than they returned at every horizon even with the stronger critic settings used here. No gated run showed late collapse: after first reaching $0.9$, success never fell below $0.897$, and mean final success was between $0.963$ and $0.995$.
+
+At $T=64$ GRPO needs only $13$ updates, which leaves the critic little time to learn and the gate few batches to judge it. To test this explanation we ran a follow-up, designed after seeing Table~\ref{tab:train}, with $K=3000$ skills at $T=64$ and $50$ further seeds. GRPO then needed $8064$ episodes and the gated aware critic $4096$, a ratio of $1.97$ $[1.88,2.06]$; gated blind and shuffled critics gave $0.93$ and $0.92$, and the fixed aware critic $1.80$. The benefit thus depends on how much there is to learn and not only on the horizon.
+
+In the ablations, replacing causal scores by the symmetric product raises the blind critic's cost from $11136$ to $17344$ episodes at $T=8$ and from $3968$ to $8320$ at $T=24$, and changes the aware critic by less than $7\%$. This isolates the leakage described in Section~\ref{sec:gate}. Changing the window $1/(1-\beta)$ from $100$ to $30$ or $1000$ changes medians by less than $2\%$. Subtracting zero standard errors instead of one changes them by less than $3\%$. Subtracting two slows the aware critic to $6016$ episodes at $T=8$.
+
+\section{Limitations and conclusion}
+The experiments use a small tabular policy and linear critics. They isolate credit assignment and allow exact gradients, but they do not show that the gate helps a language model, where critics start from pretrained weights, scores are correlated across steps, and optimizers rescale gradients. Several exact and error-gated runs chose the largest learning rate in the grid, and the gated runs with $K=3000$ the smallest, so those entries may understate what is possible. Theorem~\ref{thm:stein} assumes Gaussian gradients, Proposition~\ref{prop:eff} bounds one step, and Proposition~\ref{prop:safe}(ii) covers a stricter rule than the one implemented. The method was also not our first attempt: forked rollouts as a training signal, the error gate, and the symmetric score were each tried during development and dropped for the reasons given above. Development used separate seeds. The simulation code, protocol and raw results accompany the paper.
+
+Cost decides whether the gain is real. Singh et al.\ \cite{singh} measured a $23$--$24\%$ time overhead for critic fitting, and auditing adds backward passes. On this scale the gated aware critic at $T=8$ and $T=24$ leaves room for overhead, while the noisy critic's gain of $10$--$21\%$ does not. A language-model test should therefore compare four arms at equal accelerator hours and with several seeds: tuned GRPO, a fixed critic, the gated critic, and the gated critic with shuffled reference answers. The idea should be abandoned if the shuffled arm matches the real one, or if the gain does not exceed the measured overhead.
+
+Within these limits the conclusion is simple. A critic's possible advantage grows with the episode length, but only through bootstrapping, which is also its only source of bias. Lower gradient error cannot show that a critic is worth using, since a useless critic lowers it too. Signal per unit of noise, measured on rewards the critic has not seen, can.
+
+\begin{thebibliography}{99}
+\bibitem{baisero} A. Baisero and C. Amato, \emph{Unbiased asymmetric reinforcement learning under partial observability}, Proc. 21st Int. Conf. on Autonomous Agents and Multiagent Systems (AAMAS), 2022. \href{https://arxiv.org/abs/2105.11674}{arXiv:2105.11674}.
+\bibitem{feng} Y. Feng, H. Liu, J. Peng, and Q. Liu, \emph{Shrinkage-based bias-variance trade-off for deep reinforcement learning}, preprint, 2018. \href{https://openreview.net/forum?id=S1z9ehAqYX}{OpenReview:S1z9ehAqYX}.
+\bibitem{green} E. J. Green and W. E. Strawderman, \emph{A James--Stein type estimator for combining unbiased and possibly biased estimators}, J. Amer. Statist. Assoc. \textbf{86} (1991), 1001--1006. \href{https://doi.org/10.2307/2290517}{doi:10.2307/2290517}.
+\bibitem{gu} S. Gu, T. Lillicrap, Z. Ghahramani, R. E. Turner, B. Sch\"olkopf, and S. Levine, \emph{Interpolated policy gradient: merging on-policy and off-policy gradient estimation for deep reinforcement learning}, Advances in Neural Information Processing Systems 30, 2017. \href{https://arxiv.org/abs/1706.00387}{arXiv:1706.00387}.
+\bibitem{jiang} Z. Jiang, W. Jurayj, L. Wang, C. Zuo, A. Liu, and B. Van Durme, \emph{FOCUS: Active critic learning for long-horizon language model agents}, 2026. \href{https://arxiv.org/abs/2610.35801}{arXiv:2610.35801}.
+\bibitem{liang} K. Liang, C. Tang, C. Bai, W. Liu, Z. Liu, Q. Zhang, S. Yang, and Y. Wu, \emph{Privy to the foil: recasting value estimation with a self-privileged critic for RLVR}, 2026. \href{https://arxiv.org/abs/2609.37825}{arXiv:2609.37825}.
+\bibitem{schulman} J. Schulman, P. Moritz, S. Levine, M. Jordan, and P. Abbeel, \emph{High-dimensional continuous control using generalized advantage estimation}, 2015. \href{https://arxiv.org/abs/1506.02438}{arXiv:1506.02438}.
+\bibitem{shan} Z. Shan, H. Zhong, X. Chen, H. Wei, L. Zhao, and L. Wang, \emph{Proximal actor-critic}, 2026. \href{https://arxiv.org/abs/2612.10857}{arXiv:2612.10857}.
+\bibitem{shao} Z. Shao, P. Wang, Q. Zhu, et al., \emph{DeepSeekMath: pushing the limits of mathematical reasoning in open language models}, 2024. \href{https://arxiv.org/abs/2402.03300}{arXiv:2402.03300}.
+\bibitem{singh} V. Singh, W. Chen, D. Ganguly, et al., \emph{Are dense rewards worth their tokens in GRPO?}, 2026. \href{https://arxiv.org/abs/2611.13560}{arXiv:2611.13560}.
+\bibitem{stein} C. M. Stein, \emph{Estimation of the mean of a multivariate normal distribution}, Ann. Statist. \textbf{9} (1981), 1135--1151.
+\bibitem{sutton} R. S. Sutton, D. McAllester, S. Singh, and Y. Mansour, \emph{Policy gradient methods for reinforcement learning with function approximation}, Advances in Neural Information Processing Systems 12, 2000.
+\bibitem{venkatraman} S. Venkatraman, M. Dinot, and L. Aitchison, \emph{Le Critique: privileged value functions for LLM reinforcement learning}, 2026. \href{https://arxiv.org/abs/2608.16739}{arXiv:2608.16739}.
+\bibitem{wei} J. Wei, G. Pu, J. Fan, Y. Xue, and Y. Li, \emph{To critic or not to critic}, 2026. \href{https://arxiv.org/abs/2611.32013}{arXiv:2611.32013}.
+\bibitem{williams} R. J. Williams, \emph{Simple statistical gradient-following algorithms for connectionist reinforcement learning}, Machine Learning \textbf{8} (1992), 229--256.
+\end{thebibliography}
+\end{document}
